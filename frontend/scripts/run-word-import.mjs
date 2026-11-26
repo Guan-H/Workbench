@@ -122,9 +122,7 @@ try {
     assert.deepEqual((await call(study+'/items?query='+encodeURIComponent(word.label))).value.items,progressBefore)
     await challenge.getByRole('button',{name:'暂时关闭',exact:true}).click()
     const plan=(await call(study+'/plans','POST')).value
-    assert.equal(plan.batchId,null);assert.ok(plan.vocabulary.length>0)
-    const planGame=(await call(games,'POST',{batchId:null,mode:'spelling',studyPlanId:plan.id})).value
-    assert.ok(planGame.spellingPrompt);assert.equal(planGame.batchId,null)
+    assert.equal(plan.batchId,null);assert.deepEqual(plan.vocabulary,[]);assert.deepEqual(plan.tasks,[])
     const spelling=(await call(games,'POST',{batchId:null,mode:'spelling'})).value
     const target=spelling.words.find(item=>item.id===spelling.spellingPrompt.wordId)
     const answer={baseRevision:spelling.revision,wordId:target.id,spelling:target.label}
@@ -132,7 +130,7 @@ try {
     assert.equal(answered.value.feedback.correct,true)
     await call(imports,'POST',{text:'notice：注意到'})
     assert.deepEqual((await call(study+'/plans','POST')).value,(await call(study+'/plans/'+plan.id)).value)
-    assert.ok(!(await call(study+'/plans/'+plan.id)).value.vocabulary.some(word=>word.word==='notice'),'fixed plan must not be changed by import')
+    assert.equal((await call(games,'POST',{batchId:null,mode:'spelling'})).value.sourceCount,14)
     const hook=(await call('/home/english/webhook')).value
     const credential=(await call('/home/english/webhook','POST',{baseRevision:hook.revision,action:'rotate'})).value
     const pushed=await context.request.post(`http://127.0.0.1:${port}/api/v1/hooks/english`,{headers:{Authorization:'Bearer '+credential.token},data:{requestId:'import-compatibility',articles:[],words:[{word:'convenient',phonetic:'/kənˈviːniənt/',meaning:'方便的',example:'It is convenient.'}]}})
@@ -146,7 +144,7 @@ try {
     assert.equal(combined.total,2);assert.ok(combined.items.some(item=>item.sources.length===1&&item.manuallyImported))
     await writeFile(output+'/result.json',JSON.stringify({text,operation,result,game:(await call(games+'/'+savedGame.id)).value,plan:(await call(study+'/plans/'+plan.id)).value}))
     await context.storageState({path:output+'/browser.json'})
-    console.log('PASS real import: validation/atomic rejection, duplicates, receipt recovery after lost response, library/plan games without batches, stable progress and push compatibility')
+    console.log('PASS real import: validation/atomic rejection, duplicates, receipt recovery, library games without batches, imported words in new rounds and push compatibility')
   }
   assert.deepEqual(errors,[])
 } catch(error) {

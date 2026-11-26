@@ -47,4 +47,18 @@ describe('immediate practice grading', () => {
     const next = projectWordAnswer(round, { kind: 'answer', id: 'op', gameId: round.id, body: { baseRevision: '0', wordId: 0, meaningId: 0 } }, vocabulary, 1)
     expect(() => projectWordAnswer(next, { kind: 'answer', id: 'op2', gameId: round.id, body: { baseRevision: '1', wordId: 0, meaningId: 0 } }, vocabulary, 2)).toThrow('练习状态已变化')
   })
+
+  it('requires three spelling errors and finishes a skipped final question without scoring it', () => {
+    const spelling: WordGame = { ...legacy, mode: 'spelling', completed: false,
+      spellingPrompt: { wordId: 0, meaning: '苹果', example: 'An ____.' } }
+    const skip = { kind: 'skip', id: 'skip-op', gameId: round.id, body: { baseRevision: '0', wordId: 0, skip: true } } as const
+    expect(() => projectWordAnswer(spelling, skip, vocabulary, 1)).toThrow('答错三次')
+    let next = spelling as WordGame
+    for (let attempt = 0; attempt < 3; attempt++) {
+      next = projectWordAnswer(next, { kind: 'spelling', id: 'attempt-' + attempt, gameId: round.id,
+        body: { baseRevision: next.revision, wordId: 0, spelling: 'wrong' } }, vocabulary, attempt + 1)
+    }
+    const done = projectWordAnswer(next, { ...skip, body: { ...skip.body, baseRevision: next.revision } }, vocabulary, 4)
+    expect(done).toMatchObject({ completed: true, attempts: 3, matched: [], skipped: [0], mistakes: [vocabulary[0]], revision: '4' })
+  })
 })

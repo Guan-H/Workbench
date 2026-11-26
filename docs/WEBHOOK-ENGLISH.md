@@ -149,11 +149,12 @@ Chrome/蓝牙耳机兼容：朗读前会尝试静音预热输出，首次可能�
 - `GET /api/v1/home/english/word-games/{id}`：读取已保存的练习和成绩。
 - `POST /api/v1/home/english/word-games/{id}/answers`：JSON `{ "baseRevision": "0", "wordId": 0, "meaningId": 1 }`，每次新尝试使用新 `Idempotency-Key`；同一未确认尝试必须保留原请求和原编号重试。并发或旧 revision 返回 `409 WORD_GAME_CHANGED`，先重新读取；已确认的重复提交不重复计分。
 - 拼写使用同一 answers 路径，JSON `{ "baseRevision": "0", "wordId": 0, "spelling": "apple" }`；spelling 最多 100 个字符，不能与 meaningId 混用。只允许回答 `spellingPrompt.wordId` 当前题，跳题返回 `409 WORD_QUESTION_CHANGED`。空白、模式不匹配返回 `400 INVALID_WORD_ANSWER`。
+- 拼写跳过沿用 answers，发送 `{ "baseRevision": "3", "wordId": 0, "skip": true }`，不传 `spelling` 或 `meaningId`。当前题未答错三次返回 `409 WORD_SKIP_NOT_READY`。成功后版本递增，加入 `skipped` 并继续下一题；原错词保留，正确题数及提交次数不增加。仍使用原操作编号重试。
 - 重练错词使用创建接口，另加 `reviewOf` 为已完成练习 ID，并使用新的操作 UUID。批次须与原练习相同，仅取原练习错词。未完成练习返回 `409 WORD_REVIEW_NOT_READY`，没有词可练返回 `409 NO_PRACTICE_WORDS`。
 
 快照包含 `id/batchId/revision`、候选词数量 `sourceCount`、去重数量 `eligibleCount`、独立排序的 `words/meanings` 卡片、`matched` 卡片 ID、`attempts/streak/bestStreak`、本轮错词 `mistakes`、`completed/elapsedSeconds` 和最近一次 `feedback`。普通练习的候选词为原批次词汇，重练为上一轮错词。时间由服务器起始时刻计算，完成后固定；关闭弹窗的时间也包含在内，不是学习时长统计。正确率为成功配对数 / 尝试数。V20 的 `english_word_game` 记录仅属于普通学习数据，首版不自动清理，不展示长期成绩或自动跨页面续练。
 
-快照另含 `mode` 和 `spellingPrompt`；未完成的拼写轮次带 `{ wordId, meaning, example }`，其中 example 的原词已替换为 `____`，其他情况为 null。`words/meanings` 继续作为本轮词汇源返回，首版没有防作弊或排行榜机制，不将前端隐藏答案视为权限控制。旧 V20 记录没有 mode 时按 matching 解释，旧配对请求与结果保持可读。拼写正确率为正确题数 / 总提交次数。
+快照另含 `mode`、`skipped`（已跳过的题目 ID）和 `spellingPrompt`；未完成的拼写轮次带 `{ wordId, meaning, example, wrongAttempts }`，其中 example 的原词已替换为 `____`，wrongAttempts 为当前题答错次数。换题后从零开始；旧记录缺少次数及跳过列表时分别按零及空列表读取。`words/meanings` 继续作为本轮词汇源返回，隐藏答案是练习界面交互。旧 V20 记录没有 mode 时按 matching 解释。拼写正确率为正确题数 / 总提交次数。
 
 ## 双语阅读与每日学习（V21）
 
@@ -161,7 +162,7 @@ Chrome/蓝牙耳机兼容：朗读前会尝试静音预热输出，首次可能�
 
 词库汇总所有已接收历史批次（含旧 cet4/cet6 数组），按规范化单词和释义合并，相同词的不同释义保留，来源不丢失。先从四级学习由推送端控制内容，本项目不自带完整四级词表，也不根据词形推断考纲。
 
-每日北京时间生成一份固定计划；默认新词 10 个、复习 20 个模式任务、短句每方向 3 句，可分别设置为 1–50、1–100、1–20。修改设置影响下次新计划，不重排已生成计划。配对与拼写分别记进度，一天的新词最多选择同一词形的一种待学释义；两模式会形成独立任务，因此“新词数”不等于任务数。到期任务优先，词汇轮次先完成待复习内容，再开始新词；每轮仍最多 6 个，未完成计划轮次支持重新打开/刷新后续练。
+今日学习使用 `batchId: null` 且不传 `studyPlanId` 创建全词库配对或拼写，每轮随机最多 6 题，当天可重复开轮。新的北京时间固定计划只包含短句，默认每方向 3 句，可设为 1–20。设置只影响下一份计划。旧计划记录与原已保存练习仍可读取。
 
 间隔为 1、3、7、14 天；只有跨日正确或自评基本正确才推进，同一天重复成功不跳级，答错或自评需要改进/不会安排次日复习。同日答错后再答对不会立即升级，累计错误次数不清零。这是固定间隔安排，不承诺记忆效果，不将完成度称为考试分数。普通批次配对/拼写也累计进度；已同步的普通轮次仍不提供跨页自动续练。
 
@@ -174,7 +175,7 @@ Chrome/蓝牙耳机兼容：朗读前会尝试静音预热输出，首次可能�
 - `GET /study/items?kind=word&query=&wrong=false&page=1`：kind 为 word/sentence，每页 10 条，含 sources 和各模式 progress；wrong 查看累计错误。
 - `POST /study/plans`：`Idempotency-Key` 为小写 UUID；当天重复创建返回既有计划。`GET /study/plans/{id}` 读取已保存任务。
 - `PUT /study/tasks/{uuid}`：`Idempotency-Key` 为小写 UUID，JSON `{ "baseRevision":"0", "answer":"我的译文", "action":"draft" }`。action 为 draft/submit/rate；submit 必须有实际输入，之后才返回 reference；rate 另带 rating=good/improve/unknown，必须已提交且答案不变。每次新动作使用新编号，未知结果重试原编号和原请求；旧版本返回 409，禁止覆盖他处保存。
-- 计划词汇沿用 `/api/v1/home/english/word-games` 创建，额外传 `studyPlanId`（计划 ID）和计划的 batchId。可能返回该计划该模式已有活动轮次，响应 id 不保证等于本次操作编号；普通批次契约保持不变。
+- 旧计划的词汇轮次仍可用原 `studyPlanId` 与 batchId 续练。新短句计划无词汇任务，当前网页从全词库直接创建轮次。
 
 前端、Java 与 V21 新表需配套发布；V21 只新增学习表，不改写原始批次/收据或保险库。生产已于 2026-11-12 更新到 V21，旧文章没有逐句配对时仍需推送方使用新编号提供数据。
 
@@ -186,7 +187,7 @@ Chrome/蓝牙耳机兼容：朗读前会尝试静音预热输出，首次可能�
 - `POST /api/v1/home/english/study/words/import`，相同请求，另带UUID `Idempotency-Key`；返回 `{added,skipped}`。格式错误整批400无部分导入；同词同释义跳过，原例句和进度不覆盖。相同操作与原文返回原结果，不同原文409。确认时按实际库状态重新去重，所以新增数可能少于预览。
 - `/study/items` 的Item增加 `manuallyImported` 布尔值，与原sources并存。全库挑战创建省略或传空batchId，无studyPlanId时取全部个人词库，不受搜索/分页限制；计划挑战保留studyPlanId及计划的可空batchId。Snapshot的batchId可空，新增vocabulary为本轮选中词条，供即时反馈使用。服务端仍逐次判题、幂等保存与累计模式进度，普通批次挑战契约保持。
 
-前后端须配套V28更新。手动导入不建立english_batch，不影响每日推送摘要/历史；新词参与下一份计划，既有当日任务不变。待确认操作按账户在当前标签页sessionStorage暂存，刷新后重新打开导入弹窗可重试；不承诺关闭标签页后的恢复。
+词库导入依赖 V28 已有表。手动导入不建立 english_batch，不影响每日推送摘要及历史。新词加入之后的全库随机抽题范围。待确认操作按账户在当前标签页 sessionStorage 暂存，刷新后重新打开导入弹窗可重试。
 
 ## 人工核对
 

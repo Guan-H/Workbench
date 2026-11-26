@@ -34,10 +34,6 @@ public interface StudyMapper {
     @Insert("INSERT IGNORE INTO english_study_progress(item_id,mode) VALUES(#{id},#{mode})") void ensureProgress(String id,String mode);
     @Select(PROGRESS + " WHERE item_id=#{id} AND mode=#{mode} FOR UPDATE") Progress lockProgress(String id,String mode);
     @Update("UPDATE english_study_progress SET stage=#{stage},mistakes=#{mistakes},last_date=#{lastDate},wrong_date=#{wrongDate},next_date=#{nextDate} WHERE item_id=#{itemId} AND mode=#{mode}") void saveProgress(Progress progress);
-    @Select(PROGRESS + " WHERE mode IN ('matching','spelling') AND next_date<=#{date} ORDER BY next_date,item_id,mode LIMIT #{limit}")
-    List<Progress> dueWords(LocalDate date,int limit);
-    @Select("SELECT id,kind,name,meaning,payload FROM (SELECT i.*,ROW_NUMBER() OVER (PARTITION BY LOWER(TRIM(name)) ORDER BY id) AS sense_order FROM english_study_item i WHERE kind='word' AND (SELECT COUNT(*) FROM english_study_progress p WHERE p.item_id=i.id AND p.mode IN ('matching','spelling'))<2) candidates WHERE sense_order=1 ORDER BY name,id LIMIT #{limit}")
-    List<Item> newWords(int limit);
     @Select("SELECT i.id,i.kind,i.name,i.meaning,i.payload FROM english_study_item i LEFT JOIN english_study_progress p ON p.item_id=i.id AND p.mode=#{mode} WHERE i.kind='sentence' AND (p.item_id IS NULL OR p.next_date<=#{date}) ORDER BY CASE WHEN p.item_id IS NULL THEN 1 ELSE 0 END,p.next_date,i.id LIMIT #{limit}")
     List<Item> sentences(LocalDate date,String mode,int limit);
     @Select("SELECT COUNT(*) FROM english_study_progress WHERE next_date<=#{date}") long due(LocalDate date);
@@ -46,7 +42,6 @@ public interface StudyMapper {
     @Select(PLAN + " WHERE id=#{id} FOR UPDATE") Plan lockPlan(long id);
     @Insert("INSERT INTO english_study_plan(learning_date,operation,new_limit,review_limit,sentence_limit) VALUES(#{date},#{operation},#{newLimit},#{reviewLimit},#{sentenceLimit})")
     void insertPlan(LocalDate date,String operation,int newLimit,int reviewLimit,int sentenceLimit);
-    @Update("UPDATE english_study_plan SET anchor_batch_id=(SELECT MIN(s.batch_id) FROM english_study_task t JOIN english_study_source s ON s.item_id=t.item_id WHERE t.plan_id=#{id} AND t.mode IN ('matching','spelling')) WHERE id=#{id}") void anchor(long id);
     @Insert("INSERT IGNORE INTO english_study_task(id,plan_id,item_id,mode,kind,answer) VALUES(#{id},#{planId},#{itemId},#{mode},#{kind},'')")
     void task(String id,long planId,String itemId,String mode,String kind);
     @Select(TASK + " WHERE plan_id=#{planId} ORDER BY CASE kind WHEN 'review' THEN 0 ELSE 1 END,id") List<Task> tasks(long planId);
@@ -61,6 +56,8 @@ public interface StudyMapper {
     @Select("SELECT item_id FROM english_study_game_word WHERE game_id=#{gameId} AND choice_id=#{choiceId}") String gameItem(String gameId,int choiceId);
     @Select("SELECT DISTINCT plan_id FROM english_study_game_word WHERE game_id=#{gameId}") Long gamePlan(String gameId);
     @Update("UPDATE english_study_task SET completed=TRUE WHERE game_id=#{gameId} AND item_id=#{itemId} AND mode=#{mode}") void completeWord(String gameId,String itemId,String mode);
+    @Update("UPDATE english_study_task SET game_id=NULL WHERE game_id=#{gameId} AND item_id=#{itemId} AND mode='spelling' AND completed=FALSE")
+    void releaseSpellingTask(String gameId, String itemId);
     @Select("SELECT request_hash AS requestHash,response_json AS responseJson FROM english_study_operation WHERE id=#{id}") Operation operation(String id);
     @Insert("INSERT INTO english_study_operation(id,request_hash,response_json) VALUES(#{id},#{hash},#{response})") void insertOperation(String id,String hash,String response);
 }

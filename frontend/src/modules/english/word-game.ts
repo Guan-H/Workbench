@@ -2,6 +2,7 @@ import type { Word } from './types'
 
 export interface WordChoice { id: number; label: string }
 export type WordGameMode = 'matching' | 'spelling'
+export const SPELLING_SKIP_THRESHOLD = 3
 interface WordGameBase {
   id: string
   batchId: string | null
@@ -11,6 +12,7 @@ interface WordGameBase {
   words: WordChoice[]
   meanings: WordChoice[]
   matched: number[]
+  skipped?: number[]
   attempts: number
   streak: number
   bestStreak: number
@@ -22,7 +24,7 @@ interface WordGameBase {
 
 export type WordGame = WordGameBase & (
   | { mode: 'matching'; completed: boolean; spellingPrompt: null }
-  | { mode: 'spelling'; completed: false; spellingPrompt: { wordId: number; meaning: string; example: string | null } }
+  | { mode: 'spelling'; completed: false; spellingPrompt: { wordId: number; meaning: string; example: string | null; wrongAttempts?: number } }
   | { mode: 'spelling'; completed: true; spellingPrompt: null }
 )
 
@@ -46,6 +48,7 @@ export type WordGameOperation =
   | { kind: 'create'; id: string; body: { batchId: string | null; mode: WordGameMode; reviewOf?: string; studyPlanId?: string } }
   | { kind: 'answer'; id: string; gameId: string; body: { baseRevision: string; wordId: number; meaningId: number } }
   | { kind: 'spelling'; id: string; gameId: string; body: { baseRevision: string; wordId: number; spelling: string } }
+  | { kind: 'skip'; id: string; gameId: string; body: { baseRevision: string; wordId: number; skip: true } }
 
 export type WordAnswerOperation = Exclude<WordGameOperation, { kind: 'create' }>
 
@@ -62,11 +65,16 @@ function spellingKey(value: string) {
 /** Immediate feedback from the real round; the server still validates every queued attempt. */
 export function projectWordAnswer(game: WordGame, operation: WordAnswerOperation, vocabulary: Word[], elapsedSeconds: number): WordGame {
   const wordId = operation.body.wordId
-  const meaningId = operation.kind === 'spelling' ? wordId : operation.body.meaningId
+  const meaningId = operation.kind === 'answer' ? operation.body.meaningId : wordId
+  const skip = operation.kind === 'skip'
   const target = game.words.find(item => item.id === wordId)
-  if (!target || game.completed || game.matched.includes(wordId) || game.matched.includes(meaningId)) throw new Error('练习状态已变化，请核对进度。')
-  const correct = operation.kind === 'spelling' ? spellingKey(target.label) === spellingKey(operation.body.spelling) : wordId === meaningId
+  const alreadySkipped = game.skipped ?? []
+  if (!target || game.completed || game.matched.includes(wordId) || game.matched.includes(meaningId) || alreadySkipped.includes(wordId)) throw new Error('练习状态已变化，请核对进度。')
+  const wrongAttempts = game.spellingPrompt?.wrongAttempts ?? 0
+  if (skip && (game.spellingPrompt?.wordId !== wordId || wrongAttempts < SPELLING_SKIP_THRESHOLD)) throw new Error('同一题答错三次后才能跳过。')
+  const correct = !skip && (operation.kind === 'spelling' ? spellingKey(target.label) === spellingKey(operation.body.spelling) : wordId === meaningId)
   const matched = correct ? [...game.matched, wordId] : [...game.matched]
+  const skipped = skip ? [...alreadySkipped, wordId] : alreadySkipped
   const mistakes = [...game.mistakes]
   if (!correct) for (const id of new Set([wordId, meaningId])) {
     const word = game.words.find(item => item.id === id)
@@ -75,18 +83,19 @@ export function projectWordAnswer(game: WordGame, operation: WordAnswerOperation
       ?? { word: word.label, meaning: meaning.label, phonetic: null, example: null })
   }
   const streak = correct ? game.streak + 1 : 0
-  const common = { ...game, revision: String(BigInt(game.revision) + 1n), matched, mistakes, attempts: game.attempts + 1,
+  const common = { ...game, revision: String(BigInt(game.revision) + 1n), matched, skipped, mistakes, attempts: game.attempts + (skip ? 0 : 1),
     streak, bestStreak: Math.max(game.bestStreak, streak), elapsedSeconds, feedback: { wordId, meaningId, correct } }
-  const completed = matched.length === game.words.length
+  const completed = matched.length + skipped.length === game.words.length
   if (game.mode === 'matching') return { ...common, mode: 'matching', completed, spellingPrompt: null }
   if (completed) return { ...common, mode: 'spelling', completed: true, spellingPrompt: null }
-  const next = game.words.find(item => !matched.includes(item.id))!
+  const next = game.words.find(item => !matched.includes(item.id) && !skipped.includes(item.id))!
   const nextMeaning = game.meanings.find(item => item.id === next.id)!.label
   const source = vocabulary.find(item => item.word === next.label && item.meaning === nextMeaning)
   const escaped = next.label.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return { ...common, mode: 'spelling', completed: false, spellingPrompt: { wordId: next.id,
     meaning: game.meanings.find(item => item.id === next.id)!.label,
-    example: source?.example?.replace(new RegExp(escaped, 'giu'), '____') ?? null } }
+    example: source?.example?.replace(new RegExp(escaped, 'giu'), '____') ?? null,
+    wrongAttempts: correct || skip ? 0 : wrongAttempts + 1 } }
 }
 
 /** getRandomValues also works on the existing LAN HTTP development entry. */

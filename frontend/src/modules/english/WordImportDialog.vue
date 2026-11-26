@@ -62,7 +62,7 @@ async function save() {
         <AAlert v-if="error" type="error" show-icon :message="error" />
         <label for="word-import-text">单词与释义</label>
         <ATextarea id="word-import-text" v-model:value="text" :rows="7" :maxlength="100000" :disabled="busy || !!pending || storageFailed" placeholder="convenient：方便的；便利的&#10;improve：提高；改善&#10;look forward to：期待" />
-        <p class="word-import-help">支持中英文冒号，每批最多 500 行。重复词义自动跳过，不覆盖已有例句和学习记录。导入后可立即挑战；已生成的今日计划不重排。</p>
+        <p class="word-import-help">支持中英文冒号，每批最多 500 行。重复词义自动跳过，保留已有例句和学习记录。新词可在下一轮挑战中抽到。</p>
         <template v-if="preview">
           <div class="word-import-summary" role="status"><ATag color="blue">新增 {{ preview.newWords }}</ATag><ATag>重复 {{ preview.duplicates }}</ATag><ATag :color="preview.invalid ? 'error' : undefined">错误 {{ preview.invalid }}</ATag></div>
           <p v-if="preview.invalid" class="word-import-help">请修改错误行后重新预览，本次尚未导入任何单词。</p>

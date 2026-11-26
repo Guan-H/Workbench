@@ -28,6 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class WordGameServiceImpl implements WordGameService {
+    private static final int SPELLING_SKIP_THRESHOLD = 3;
     private final WordGameMapper mapper;
     private final EnglishService english;
     private final ObjectMapper json;
@@ -69,6 +70,11 @@ public class WordGameServiceImpl implements WordGameService {
         } else if (request.reviewOf() == null) {
             source = batchId == null ? study.vocabulary() : english.batchContent(batchId).words();
             sourceCount = source.size();
+            if (batchId == null) {
+                // Shuffle before removing duplicate labels so multiple senses can each appear across rounds.
+                source = new ArrayList<>(source);
+                Collections.shuffle(source);
+            }
             source = unique(source);
             eligibleCount = source.size();
         } else {
@@ -91,7 +97,7 @@ public class WordGameServiceImpl implements WordGameService {
         Collections.shuffle(pairs);
         List<Word> selected = List.copyOf(pairs.subList(0, Math.min(6, pairs.size())));
         var initial = new WordGameState(selected, order(selected.size()), order(selected.size()), List.of(),
-                List.of(), 0, 0, 0, sourceCount, eligibleCount, Instant.now(), null, null, mode);
+                List.of(), 0, 0, 0, sourceCount, eligibleCount, Instant.now(), null, null, mode, List.of(), 0);
         // The operation UUID is the round ID, so a lost create response can be retried without another round.
         int inserted=mapper.create(new WordGameEntity(operation, batchId, request.reviewOf(), 0, json.writeValueAsString(initial)));
         WordGameEntity saved = require(mapper.lock(operation));
@@ -148,35 +154,49 @@ public class WordGameServiceImpl implements WordGameService {
             throw new ApiException(409, "WORD_GAME_CHANGED", "练习状态已变化，请读取最新进度后继续。");
         }
         boolean spelling = "spelling".equals(mode(old));
-        if ((spelling && (request.meaningId() != null || request.spelling() == null || request.spelling().isBlank()))
-                || (!spelling && (request.meaningId() == null || request.spelling() != null))) {
+        boolean skip = Boolean.TRUE.equals(request.skip());
+        if (skip ? !spelling || request.meaningId() != null || request.spelling() != null
+                : spelling ? request.meaningId() != null || request.spelling() == null || request.spelling().isBlank()
+                : request.meaningId() == null || request.spelling() != null) {
             throw new ApiException(400, "INVALID_WORD_ANSWER", "请按当前练习模式提交配对或英文拼写。");
         }
         int word = request.wordId(), meaning = spelling ? word : request.meaningId();
         if (word >= old.pairs().size() || meaning >= old.pairs().size()) {
             throw new ApiException(400, "INVALID_WORD_CHOICE", "请选择本轮中的单词和释义。");
         }
-        if (old.finishedSeconds() != null || old.matched().contains(word) || old.matched().contains(meaning)) {
+        if (old.finishedSeconds() != null || old.matched().contains(word) || old.matched().contains(meaning)
+                || old.skipped().contains(word)) {
             throw new ApiException(409, "WORD_ALREADY_MATCHED", "这组卡片已完成，请读取最新进度。");
         }
-        if (spelling && old.wordOrder().get(old.matched().size()) != word) {
+        if (spelling && old.wordOrder().get(old.matched().size() + old.skipped().size()) != word) {
             throw new ApiException(409, "WORD_QUESTION_CHANGED", "请选择当前拼写题，或读取最新进度后继续。");
         }
-        boolean correct = spelling ? old.pairs().get(word).word().strip().equalsIgnoreCase(request.spelling().strip()) : word == meaning;
+        if (skip && old.spellingErrors() < SPELLING_SKIP_THRESHOLD) {
+            throw new ApiException(409, "WORD_SKIP_NOT_READY", "同一题答错三次后才能跳过。");
+        }
+        boolean correct = !skip && (spelling
+                ? old.pairs().get(word).word().strip().equalsIgnoreCase(request.spelling().strip()) : word == meaning);
         var matched = new ArrayList<>(old.matched());
+        var skipped = new ArrayList<>(old.skipped());
         var mistakes = new LinkedHashSet<>(old.mistakes());
         if (correct) matched.add(word);
         else { mistakes.add(word); mistakes.add(meaning); }
+        if (skip) skipped.add(word);
         int streak = correct ? old.streak() + 1 : 0;
-        Long finished = matched.size() == old.pairs().size() ? elapsed(old) : null;
+        int spellingErrors = spelling && !correct && !skip ? old.spellingErrors() + 1 : 0;
+        Long finished = matched.size() + skipped.size() == old.pairs().size() ? elapsed(old) : null;
         var next = new WordGameState(old.pairs(), old.wordOrder(), old.meaningOrder(), List.copyOf(matched),
-                List.copyOf(mistakes), old.attempts() + 1, streak, Math.max(old.bestStreak(), streak),
+                List.copyOf(mistakes), old.attempts() + (skip ? 0 : 1), streak, Math.max(old.bestStreak(), streak),
                 old.sourceCount(), old.eligibleCount(), old.startedAt(), finished,
-                new LastOperation(operation, request, new Feedback(word, meaning, correct)), mode(old));
+                new LastOperation(operation, request, new Feedback(word, meaning, correct)), mode(old), List.copyOf(skipped), spellingErrors);
         mapper.save(id, json.writeValueAsString(next));
-        String practiceMode=mode(old);
-        progress.wordAnswer(id,word,practiceMode,correct,old.pairs().get(word),row.batchId());
-        if(!correct&&meaning!=word) progress.wordAnswer(id,meaning,practiceMode,false,old.pairs().get(meaning),row.batchId());
+        // The three failed attempts have already been recorded. Skip only advances the round.
+        if (skip) study.releaseSkippedTask(id, word);
+        else {
+            String practiceMode = mode(old);
+            progress.wordAnswer(id, word, practiceMode, correct, old.pairs().get(word), row.batchId());
+            if (!correct && meaning != word) progress.wordAnswer(id, meaning, practiceMode, false, old.pairs().get(meaning), row.batchId());
+        }
         return view(require(mapper.find(id)));
     }
 
@@ -199,12 +219,12 @@ public class WordGameServiceImpl implements WordGameService {
 
     private SpellingPrompt spellingPrompt(WordGameState state) {
         if (!"spelling".equals(mode(state)) || state.finishedSeconds() != null) return null;
-        int id = state.wordOrder().get(state.matched().size());
+        int id = state.wordOrder().get(state.matched().size() + state.skipped().size());
         Word word = state.pairs().get(id);
         String example = word.example() == null ? null : java.util.regex.Pattern
                 .compile(java.util.regex.Pattern.quote(word.word().strip()), java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE)
                 .matcher(word.example()).replaceAll("____");
-        return new SpellingPrompt(id, word.meaning(), example);
+        return new SpellingPrompt(id, word.meaning(), example, state.spellingErrors());
     }
 
     private Snapshot view(WordGameEntity row) {
@@ -216,6 +236,6 @@ public class WordGameServiceImpl implements WordGameService {
                 state.matched(), state.attempts(), state.streak(), state.bestStreak(),
                 state.mistakes().stream().map(state.pairs()::get).toList(), state.finishedSeconds() != null,
                 elapsed(state), state.lastOperation() == null ? null : state.lastOperation().feedback(),
-                mode(state), spellingPrompt(state), state.pairs());
+                mode(state), spellingPrompt(state), state.pairs(), state.skipped());
     }
 }

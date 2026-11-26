@@ -100,7 +100,10 @@ export class WordPractice {
         const saved = resolveWordGame(response, this.mode)
         // A grading/version difference must not silently replay later locally graded answers.
         if (saved.id !== operation.gameId || saved.revision !== head.expected.revision || saved.attempts !== head.expected.attempts
-          || JSON.stringify(saved.matched) !== JSON.stringify(head.expected.matched) || saved.feedback?.correct !== head.expected.feedback?.correct) {
+          || JSON.stringify(saved.matched) !== JSON.stringify(head.expected.matched) || saved.feedback?.correct !== head.expected.feedback?.correct
+          || JSON.stringify(saved.skipped ?? []) !== JSON.stringify(head.expected.skipped ?? [])
+          || (saved.spellingPrompt?.wrongAttempts !== undefined && head.expected.spellingPrompt?.wrongAttempts !== undefined
+            && saved.spellingPrompt.wrongAttempts !== head.expected.spellingPrompt.wrongAttempts)) {
           this.conflict.value = true
           this.error.value = '服务器进度或判定已变化，本机未确认答题已保留，请核对后采用服务器进度。'
           break

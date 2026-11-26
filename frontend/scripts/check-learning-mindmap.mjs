@@ -41,7 +41,7 @@ try{
     await page.getByRole('button',{name:'词库与计划',exact:true}).click()
     const learning=page.getByRole('region',{name:'英语学习',exact:true})
     await learning.locator('.study-summary').waitFor();assert.equal(await page.getByRole('dialog',{name:'英语学习',exact:true}).count(),0)
-    await learning.getByRole('button',{name:'生成今日计划',exact:true}).click();await learning.getByRole('heading',{name:/词汇任务/}).waitFor()
+    await learning.getByRole('button',{name:'开始挑战',exact:true}).waitFor()
     await learning.locator('.study-tabs').getByText('个人词库',{exact:true}).click();await learning.locator('.study-word-list li').first().waitFor();assert.equal(await learning.locator('.study-word-list li').count(),3)
     await learning.getByRole('button',{name:/来源 /}).first().click();await page.locator('.english-words li').first().waitFor()
     await page.setViewportSize({width:375,height:844});await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);await page.screenshot({path:output+'/learning-mobile.png',animations:'disabled'});await page.setViewportSize({width:1440,height:1000})

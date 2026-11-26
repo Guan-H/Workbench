@@ -21,13 +21,13 @@ public final class WordGameDtos {
 
     public record Answer(@NotNull @Pattern(regexp = "0|[1-9][0-9]{0,17}") String baseRevision,
             @NotNull @PositiveOrZero Integer wordId, @PositiveOrZero Integer meaningId,
-            @Size(max = 100) String spelling) {}
+            @Size(max = 100) String spelling, Boolean skip) {}
 
     public record Choice(int id, String label) {}
     public record Feedback(int wordId, int meaningId, boolean correct) {}
-    public record SpellingPrompt(int wordId, String meaning, String example) {}
+    public record SpellingPrompt(int wordId, String meaning, String example, int wrongAttempts) {}
     public record Snapshot(String id, String batchId, String revision, int sourceCount, int eligibleCount,
             List<Choice> words, List<Choice> meanings, List<Integer> matched, int attempts, int streak,
             int bestStreak, List<Word> mistakes, boolean completed, long elapsedSeconds, Feedback feedback,
-            String mode, SpellingPrompt spellingPrompt, List<Word> vocabulary) {}
+            String mode, SpellingPrompt spellingPrompt, List<Word> vocabulary, List<Integer> skipped) {}
 }

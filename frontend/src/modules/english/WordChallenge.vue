@@ -4,7 +4,7 @@ import { Check, Puzzle, RotateCcw, Trophy, X } from 'lucide-vue-next'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, useId } from 'vue'
 import AppDialog from '../../shared/AppDialog.vue'
 import ConfirmDialog from '../../shared/ConfirmDialog.vue'
-import { practiceTime, wordGameOperationId, type WordGame, type WordGameMode } from './word-game'
+import { practiceTime, SPELLING_SKIP_THRESHOLD, wordGameOperationId, type WordGame, type WordGameMode } from './word-game'
 import { wordPractice } from './word-practice'
 import type { Word } from './types'
 import ReadAloudButton from './ReadAloudButton.vue'
@@ -30,22 +30,36 @@ const error = computed(() => practice.value.error.value)
 const requiresReload = computed(() => practice.value.conflict.value)
 const blocked = computed(() => busy.value || requiresReload.value || practice.value.storageFailed.value)
 const word = ref<number>(), meaning = ref<number>()
-const spellingInput = ref(''), hintShown = ref(false), spellingField = ref<{ focus: () => void }>()
+const spellingInput = ref(''), spellingField = ref<{ focus: () => void }>()
+const hints = [{ id: 'first', label: '首字母' }, { id: 'last', label: '尾字母' }, { id: 'length', label: '字数' }] as const
+const shownHints = ref(new Set<typeof hints[number]['id']>())
+const answerShown = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 const elapsed = computed(() => { void ticking.value; return practice.value.elapsed() })
 const accuracy = computed(() => game.value?.attempts ? Math.round(game.value.matched.length / game.value.attempts * 100) : 0)
 const spellingRound = computed(() => game.value?.mode === 'spelling' && !game.value.completed ? game.value : undefined)
 const spellingWord = computed(() => spellingRound.value?.words.find(choice => choice.id === spellingRound.value?.spellingPrompt.wordId)?.label ?? '')
+const spellingCharacters = computed(() => Array.from(spellingWord.value.trim()))
+const hintValues = computed(() => ({ first: spellingCharacters.value[0], last: spellingCharacters.value.at(-1), length: spellingCharacters.value.length }))
+const canReveal = computed(() => (spellingRound.value?.spellingPrompt.wrongAttempts ?? 0) >= SPELLING_SKIP_THRESHOLD)
+const handled = computed(() => (game.value?.matched.length ?? 0) + (game.value?.skipped?.length ?? 0))
 const feedback = computed(() => readback.value
   ? readback.value.phase === 'speaking' ? '拼写正确！朗读一遍后继续。' : '拼写正确，本次朗读未完成，可重听或继续。'
   : game.value?.feedback
   ? mode.value === 'spelling'
-    ? game.value.feedback.correct ? '拼写正确！继续下一题。' : '还没有拼对，请修改后再试。'
+    ? game.value.skipped?.includes(game.value.feedback.wordId) ? '上一题已跳过。'
+      : game.value.feedback.correct ? '拼写正确！继续下一题。' : '还没有拼对，请修改后再试。'
     : game.value.feedback.correct ? '配对正确！继续寻找下一对。' : '这两个还不是一对，再试一次。'
   : mode.value === 'spelling' ? '根据释义输入英文单词，按回车也可以提交。' : '点击英文单词会朗读一遍，再选对应释义；也可以先选释义。')
 function clearReadback() { ++readbackSerial; readback.value = undefined; stopEnglishSpeech(spellingSpeechOwner) }
+function resetSpelling() {
+  spellingInput.value = ''
+  shownHints.value.clear()
+  answerShown.value = false
+}
 watch(opened, () => { clearReadback(); stopEnglishSpeech() })
-watch(mode, () => { clearReadback(); stopEnglishSpeech(); word.value = undefined; meaning.value = undefined; spellingInput.value = ''; hintShown.value = false })
+watch(mode, () => { clearReadback(); stopEnglishSpeech(); word.value = undefined; meaning.value = undefined; resetSpelling() })
+watch([() => spellingRound.value?.id, () => spellingRound.value?.spellingPrompt.wordId], resetSpelling)
 watch(requiresReload, value => { if (value) stopEnglishSpeech(spellingSpeechOwner) })
 function start(reviewOf?: string) {
   if (!blocked.value && !pending.value) void practice.value.start(reviewOf)
@@ -84,6 +98,18 @@ function submitSpelling() {
   }
   void nextTick(() => spellingField.value?.focus())
 }
+function toggleHint(id: typeof hints[number]['id']) {
+  if (shownHints.value.has(id)) shownHints.value.delete(id)
+  else shownHints.value.add(id)
+}
+function skipSpelling() {
+  const current = spellingRound.value
+  if (!current || !canReveal.value || !answerShown.value || readback.value || blocked.value) return
+  stopEnglishSpeech()
+  practice.value.answer({ kind: 'skip', id: wordGameOperationId(), gameId: current.id,
+    body: { baseRevision: current.revision, wordId: current.spellingPrompt.wordId, skip: true } })
+  void nextTick(() => spellingField.value?.focus())
+}
 async function pronounceCorrectWord() {
   const value = readback.value
   if (!value || blocked.value) return
@@ -95,14 +121,14 @@ async function pronounceCorrectWord() {
   else value.phase = 'interrupted'
 }
 function nextSpelling() {
-  clearReadback(); spellingInput.value = ''; hintShown.value = false
+  clearReadback(); resetSpelling()
   void nextTick(() => spellingField.value?.focus())
 }
 async function adoptServer(accepted: boolean) {
   confirmation.value = false
   if (!accepted) return
   clearReadback()
-  try { await practice.value.adoptServer(); word.value = undefined; meaning.value = undefined; spellingInput.value = ''; hintShown.value = false }
+  try { await practice.value.adoptServer(); word.value = undefined; meaning.value = undefined; resetSpelling() }
   catch (cause) { practice.value.error.value = cause instanceof Error ? cause.message : '读取进度失败，请重试。' }
 }
 function incorrect(side: 'word' | 'meaning', id: number) {
@@ -137,8 +163,8 @@ onBeforeUnmount(() => { clearInterval(timer); clearReadback(); stopEnglishSpeech
           <template #action><AButton v-if="requiresReload" @click="confirmation = true">采用服务器进度</AButton><AButton v-else-if="pending || practice.storageFailed.value" :loading="syncing || busy" @click="practice.retry()">重试上次操作</AButton><AButton v-else :disabled="busy" @click="start()">重新开始</AButton></template>
         </AAlert>
         <template v-if="game">
-          <div class="word-game-stats" aria-label="本轮练习统计"><span>{{ mode === 'spelling' ? '已完成' : '已配对' }} <strong>{{ game.matched.length }} / {{ game.words.length }}</strong></span><span>连续答对 <strong>{{ game.streak }}</strong></span><span>用时 <strong>{{ practiceTime(elapsed) }}</strong></span></div>
-          <AProgress :percent="Math.round(game.matched.length / game.words.length * 100)" :show-info="false" :stroke-color="'var(--color-primary)'" size="small" />
+          <div class="word-game-stats" aria-label="本轮练习统计"><span>{{ mode === 'spelling' ? '已完成' : '已配对' }} <strong>{{ handled }} / {{ game.words.length }}</strong></span><span>连续答对 <strong>{{ game.streak }}</strong></span><span>用时 <strong>{{ practiceTime(elapsed) }}</strong></span></div>
+          <AProgress :percent="Math.round(handled / game.words.length * 100)" :show-info="false" :stroke-color="'var(--color-primary)'" size="small" />
           <template v-if="!game.completed">
             <p class="word-game-feedback" :class="{ incorrect: game.feedback && !game.feedback.correct }" role="status" aria-live="polite">{{ feedback }}</p>
             <div v-if="game.mode === 'matching'" class="word-game-board" aria-label="英文与释义配对区">
@@ -147,14 +173,33 @@ onBeforeUnmount(() => { clearInterval(timer); clearReadback(); stopEnglishSpeech
             </div>
             <div v-else-if="spellingRound" class="word-spelling" aria-label="英文拼写练习">
               <div class="word-spelling-prompt"><span>中文释义</span><h3>{{ spellingRound.spellingPrompt.meaning }}</h3><p v-if="spellingRound.spellingPrompt.example" lang="en">{{ spellingRound.spellingPrompt.example }}</p></div>
-              <form @submit.prevent="submitSpelling"><label for="word-spelling-input">英文拼写</label><AInput id="word-spelling-input" ref="spellingField" v-model:value="spellingInput" size="large" placeholder="输入对应的英文单词" autocomplete="off" autocapitalize="off" autocorrect="off" :spellcheck="false" :maxlength="100" :disabled="blocked || !!readback" /><div class="word-spelling-hints"><AButton :disabled="blocked || !!readback" @click="hintShown = true">首字母提示</AButton><ReadAloudButton kind="word" :text="spellingWord" label="听当前单词发音" :disabled="blocked || !!readback" /></div><p v-if="hintShown" class="word-spelling-hint" role="status">首字母：<strong lang="en">{{ Array.from(spellingWord.trim())[0] }}</strong> · 共 {{ Array.from(spellingWord.trim()).length }} 个字符</p><AButton type="primary" html-type="submit" :disabled="blocked || !!readback || !spellingInput.trim()" >提交拼写</AButton></form>
+              <form @submit.prevent="submitSpelling">
+                <label for="word-spelling-input">英文拼写</label>
+                <AInput id="word-spelling-input" ref="spellingField" v-model:value="spellingInput" size="large" placeholder="输入对应的英文单词" autocomplete="off" autocapitalize="off" autocorrect="off" :spellcheck="false" :maxlength="100" :disabled="blocked || !!readback" />
+                <div class="word-spelling-hints">
+                  <AButton v-for="hint in hints" :key="hint.id" :disabled="blocked || !!readback" :aria-pressed="shownHints.has(hint.id)" @click="toggleHint(hint.id)">{{ hint.label }}提示</AButton>
+                  <ReadAloudButton kind="word" :text="spellingWord" label="听当前单词发音" :disabled="blocked || !!readback" />
+                </div>
+                <div v-if="shownHints.size" class="word-spelling-hints" role="status">
+                  <p v-for="hint in hints.filter(item => shownHints.has(item.id))" :key="hint.id" class="word-spelling-hint">{{ hint.label }}：<strong :lang="hint.id === 'length' ? undefined : 'en'">{{ hintValues[hint.id] }}</strong></p>
+                </div>
+                <div class="word-spelling-hints">
+                  <AButton type="primary" html-type="submit" :disabled="blocked || !!readback || !spellingInput.trim()">提交拼写</AButton>
+                  <AButton v-if="canReveal && !readback" :disabled="blocked" :aria-expanded="answerShown" @click="answerShown = !answerShown">{{ answerShown ? '收起单词' : '查看单词' }}</AButton>
+                </div>
+                <div v-if="canReveal && answerShown && !readback" class="word-spelling-readback">
+                  <strong lang="en" role="status">{{ spellingWord }}</strong>
+                  <p>可以继续输入拼写，或把这题留在错词里。</p>
+                  <AButton :disabled="blocked" @click="skipSpelling">跳过这题</AButton>
+                </div>
+              </form>
               <div v-if="readback" class="word-spelling-readback" aria-label="正确单词跟读"><strong lang="en">{{ readback.word }}</strong><p role="status">{{ readback.phase === 'speaking' ? '正在朗读，读完自动继续…' : '本次朗读未完成。可以重听，或直接继续练习。' }}</p><div v-if="readback.phase === 'interrupted'"><AButton :disabled="blocked" @click="pronounceCorrectWord">重听一遍</AButton><AButton type="primary" :disabled="blocked" @click="nextSpelling">{{ practice.game.value?.completed ? '查看本轮结果' : '继续下一题' }}</AButton></div><AButton v-else @click="stopEnglishSpeech(spellingSpeechOwner)">停止朗读</AButton></div>
             </div>
             <p class="word-game-note">不计时限，按自己的节奏来。{{ game.eligibleCount < game.sourceCount ? '重复单词或相同释义已合并出题。' : '' }}</p>
           </template>
           <div v-else class="word-game-result" aria-label="单词挑战结果">
             <span class="word-game-trophy"><Trophy :size="32" aria-hidden="true" /></span><h3>{{ game.mistakes.length ? '再看一眼，这些词会更熟悉' : mode === 'spelling' ? '全部拼写正确' : '全部配对成功' }}</h3>
-            <p>{{ game.attempts }} 次{{ mode === 'spelling' ? '提交' : '配对' }} · 正确率 {{ accuracy }}% · 最长连对 {{ game.bestStreak }}</p>
+            <p>{{ game.attempts }} 次{{ mode === 'spelling' ? '提交' : '配对' }} · 正确率 {{ accuracy }}% · 最长连对 {{ game.bestStreak }}<template v-if="game.skipped?.length"> · 跳过 {{ game.skipped.length }} 题</template></p>
             <div v-if="game.mistakes.length" class="word-game-review" aria-label="本轮错词"><article v-for="item in game.mistakes" :key="item.word"><div><strong lang="en">{{ item.word }}</strong><span v-if="item.phonetic">{{ item.phonetic }}</span><ReadAloudButton kind="word" :text="item.word" :label="`朗读错词 ${item.word}`" compact /></div><p>{{ item.meaning }}</p><div v-if="item.example" class="word-review-example"><p lang="en">{{ item.example }}</p><ReadAloudButton :text="item.example" :label="`朗读错词例句 ${item.word}`" compact /></div></article></div>
             <div class="word-game-result-actions"><AButton v-if="game.mistakes.length" type="primary" :disabled="blocked || pending" @click="start(game.id)"><RotateCcw :size="15" />再练错词（{{ game.mistakes.length }}）</AButton><AButton :disabled="blocked || pending" @click="start()">再来一轮</AButton></div>
           </div>

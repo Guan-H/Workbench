@@ -61,13 +61,7 @@ public class StudyServiceImpl implements StudyService {
         if(previous!=null) return view(previous);
         mapper.insertPlan(today,operation,settings.newLimit(),settings.reviewLimit(),settings.sentenceLimit());
         var plan=mapper.plan(today);
-        for(var due:mapper.dueWords(today,settings.reviewLimit())) addTask(plan.id(),due.itemId(),due.mode(),"review");
-        for(var item:mapper.newWords(settings.newLimit())) {
-            var modes=mapper.progress(item.id()).stream().map(StudyEntities.Progress::mode).toList();
-            for(String mode:List.of("matching","spelling")) if(!modes.contains(mode)) addTask(plan.id(),item.id(),mode,"new");
-        }
         for(String mode:List.of("en-zh","zh-en")) for(var item:mapper.sentences(today,mode,settings.sentenceLimit())) addTask(plan.id(),item.id(),mode,"sentence");
-        mapper.anchor(plan.id());
         return view(mapper.plan(today));
     }
     private void addTask(long planId,String itemId,String mode,String kind) {
@@ -146,6 +140,12 @@ public class StudyServiceImpl implements StudyService {
         }
     }
     public Long gamePlan(String gameId) { return mapper.gamePlan(gameId); }
+
+    /** A skip ends the current question without completing an older plan's word task. */
+    public void releaseSkippedTask(String gameId, int choiceId) {
+        String itemId = mapper.gameItem(gameId, choiceId);
+        if (itemId != null) mapper.releaseSpellingTask(gameId, itemId);
+    }
     public List<Word> vocabulary() {
         catalog.synchronize();
         return mapper.vocabulary().stream().map(item -> json.readValue(item.payload(), Word.class)).toList();
