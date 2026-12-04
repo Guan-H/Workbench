@@ -90,6 +90,35 @@ try {
   await page.getByRole('heading', { name: '邮箱控制台' }).waitFor()
 
   await page.getByRole('button', { name: '添加账号' }).click()
+  const addDialog = page.getByRole('dialog', { name: '添加邮箱账号' })
+  await addDialog.getByRole('heading', { name: '添加邮箱账号' }).waitFor()
+  const [desktopDialog, desktopInput] = await Promise.all([
+    addDialog.boundingBox(), addDialog.locator('#mail-credential').boundingBox(),
+  ])
+  assert.ok(desktopDialog && desktopInput && desktopInput.x - desktopDialog.x >= 16)
+  await mkdir(screenshots, { recursive: true })
+  await page.screenshot({ path: fileURLToPath(new URL('mailbox-add-account-desktop.png', screenshots)) })
+
+  await page.setViewportSize({ width: 375, height: 475 })
+  assert.ok(await addDialog.evaluate(dialog => {
+    const form = dialog.querySelector('form')
+    const header = form.querySelector('header')
+    const footer = form.querySelector('footer')
+    const fields = form.querySelector('.mail-account-fields')
+    const headerTop = header.getBoundingClientRect().top
+    const footerBottom = footer.getBoundingClientRect().bottom
+    const { left, right } = form.getBoundingClientRect()
+    if (headerTop < 0 || footerBottom > innerHeight || left < 0 || right > innerWidth) return false
+    fields.scrollTop = fields.scrollHeight
+    const fieldsScrolled = fields.scrollTop > 0 && fields.scrollWidth === fields.clientWidth
+    const chromeStayedVisible = header.getBoundingClientRect().top === headerTop
+      && footer.getBoundingClientRect().bottom === footerBottom
+    fields.scrollTop = 0
+    return fieldsScrolled && chromeStayedVisible
+  }), 'Short mobile view should scroll the form fields while keeping the title and actions visible.')
+  await page.screenshot({ path: fileURLToPath(new URL('mailbox-add-account-mobile.png', screenshots)) })
+  await page.setViewportSize({ width: 1400, height: 860 })
+
   assert.equal(await page.getByRole('checkbox', { name: '同时监听垃圾邮件' }).isChecked(), true)
   await page.locator('#mail-address').fill('browser@workbench.test')
   await page.locator('#mail-credential').fill('invalid-fixture-secret')
