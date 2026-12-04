@@ -1,0 +1,14 @@
+services:
+  backend:
+    secrets:
+      - source: mail_encryption_key
+        target: PRIVATE_SPACE_MAIL_ENCRYPTION_KEY
+    networks:
+      - mail_egress
+
+secrets:
+  mail_encryption_key:
+    file: ${PRIVATE_SPACE_MAIL_ENCRYPTION_KEY_FILE:?Set PRIVATE_SPACE_MAIL_ENCRYPTION_KEY_FILE to a private server file}
+
+networks:
+  mail_egress:

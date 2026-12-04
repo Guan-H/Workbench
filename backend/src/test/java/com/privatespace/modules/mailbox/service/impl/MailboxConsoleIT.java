@@ -1,0 +1,353 @@
+package com.privatespace.modules.mailbox.service.impl;
+
+import com.icegreen.greenmail.user.GreenMailUser;
+import com.icegreen.greenmail.util.DummySSLServerSocketFactory;
+import com.icegreen.greenmail.util.GreenMail;
+import com.icegreen.greenmail.util.ServerSetup;
+import jakarta.mail.Folder;
+import jakarta.mail.Message;
+import jakarta.mail.Session;
+import jakarta.mail.Message.RecipientType;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManagerFactory;
+import java.net.CookieManager;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.Map;
+import java.util.Properties;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Runs the mailbox through Spring HTTP, Flyway/MySQL, and two local TLS IMAP servers. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class MailboxConsoleIT {
+    static final String FIRST = "alpha@workbench.test";
+    static final String SECOND = "beta@workbench.test";
+    static final String BROWSER_ACCOUNT = "browser@workbench.test";
+    static final String ALIAS = "alias@workbench.test";
+    static final String SECRET = "imap-fixture-" + UUID.randomUUID();
+    static final String WEB_PASSWORD = "web-fixture-" + UUID.randomUUID();
+    static final String SETUP_TOKEN = UUID.randomUUID().toString();
+    static final String LINK = "https://services.sheerid.com/verify/workbench-local-example?token=mail-fixture%2Bvalue&source=console";
+    @TempDir
+    static Path storage;
+    static GreenMail first;
+    static GreenMail second;
+    static SSLSocketFactory trust;
+    static int webPort;
+
+    @LocalServerPort
+    int apiPort;
+    @Autowired
+    JdbcTemplate jdbc;
+    @Autowired
+    ObjectMapper json;
+
+    final HttpClient http = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) throws Exception {
+        String db = System.getenv("IT_DB_URL");
+        if (db == null || !db.matches("jdbc:mysql://127\\.0\\.0\\.1:\\d+/private_space_it(?:\\?.*)?")) {
+            throw new IllegalStateException("Dedicated local private_space_it database is required");
+        }
+        startImap();
+        try (var port = new ServerSocket(0)) {
+            webPort = port.getLocalPort();
+        }
+        byte[] key = new byte[32];
+        new SecureRandom().nextBytes(key);
+        registry.add("spring.datasource.url", () -> db);
+        registry.add("spring.datasource.username", () -> System.getenv("IT_DB_USERNAME"));
+        registry.add("spring.datasource.password", () -> System.getenv("IT_DB_PASSWORD"));
+        registry.add("private-space.storage.path", () -> storage.toString());
+        registry.add("management.health.diskspace.path", () -> storage.toString());
+        registry.add("private-space.allowed-origins", () -> "http://127.0.0.1:" + webPort);
+        registry.add("private-space.setup-token", () -> SETUP_TOKEN);
+        registry.add("PRIVATE_SPACE_MAIL_ENCRYPTION_KEY", () -> Base64.getEncoder().encodeToString(key));
+    }
+
+    private static void startImap() throws Exception {
+        // A dedicated certificate still exercises Angus certificate chain and hostname checks.
+        String certificatePassword = UUID.randomUUID().toString();
+        Path keyFile = storage.resolve("fixture-imaps.p12");
+        String keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString();
+        Process key = new ProcessBuilder(keytool, "-genkeypair", "-alias", "imap-fixture", "-storetype", "PKCS12",
+                "-keyalg", "RSA", "-dname", "CN=localhost", "-ext", "SAN=dns:localhost,ip:127.0.0.1",
+                "-keystore", keyFile.toString(), "-storepass", certificatePassword, "-validity", "2", "-noprompt")
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        if (!key.waitFor(20, TimeUnit.SECONDS) || key.exitValue() != 0) throw new IllegalStateException("Test certificate unavailable");
+        System.setProperty(DummySSLServerSocketFactory.GREENMAIL_KEYSTORE_FILE_PROPERTY, keyFile.toString());
+        System.setProperty(DummySSLServerSocketFactory.GREENMAIL_KEYSTORE_PASSWORD_PROPERTY, certificatePassword);
+        var keyStore = new DummySSLServerSocketFactory().getKeyStore();
+        var trusted = KeyStore.getInstance("PKCS12");
+        trusted.load(null, null);
+        trusted.setCertificateEntry("imap-fixture", keyStore.getCertificate("imap-fixture"));
+        var managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        managers.init(trusted);
+        var context = SSLContext.getInstance("TLS");
+        context.init(null, managers.getTrustManagers(), null);
+        trust = context.getSocketFactory();
+
+        first = new GreenMail(new ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAPS));
+        second = new GreenMail(new ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAPS));
+        first.start();
+        second.start();
+    }
+
+    @AfterAll
+    static void stopImap() {
+        if (first != null) first.stop();
+        if (second != null) second.stop();
+        System.clearProperty(DummySSLServerSocketFactory.GREENMAIL_KEYSTORE_FILE_PROPERTY);
+        System.clearProperty(DummySSLServerSocketFactory.GREENMAIL_KEYSTORE_PASSWORD_PROPERTY);
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class TestImap {
+        @Bean
+        @Primary
+        MailImapGateway fixtureImap() {
+            int firstPort = first.getImaps().getPort();
+            int secondPort = second.getImaps().getPort();
+            return new MailImapGateway(provider -> new MailImapGateway.Endpoint("127.0.0.1",
+                    provider.id().equals("qq") ? secondPort : firstPort), trust);
+        }
+    }
+
+    @Test
+    void exercisesRealMailboxAndBrowser() throws Exception {
+        var alpha = first.setUser(FIRST, FIRST, SECRET);
+        var beta = second.setUser(SECOND, SECOND, SECRET);
+        first.setUser(BROWSER_ACCOUNT, BROWSER_ACCOUNT, SECRET);
+        send(alpha, FIRST, "接入前的邮件", "旧验证码 990011", false);
+        appendJunk("接入前的垃圾邮件", "旧验证码 991122", true);
+        assertThat(call("GET", "/mailbox", null).statusCode()).isEqualTo(401);
+        require("POST", "/auth/initialize", Map.of("username", "mailbox-it", "password", WEB_PASSWORD, "setupToken", SETUP_TOKEN), 200);
+        JsonNode wrong = require("POST", "/mailbox/accounts", account("gmail", FIRST, "invalid-user-credential"), 422);
+        assertThat(wrong.path("code").asString()).isEqualTo("MAIL_AUTH_FAILED");
+        assertThat(require("GET", "/mailbox", null, 200).path("accounts").size()).isZero();
+        var alphaAccount = require("POST", "/mailbox/accounts", account("gmail", FIRST, SECRET), 201);
+        String alphaId = alphaAccount.path("id").asString();
+        assertThat(alphaAccount.path("watchSpam").asBoolean()).isTrue();
+        assertThat(alphaAccount.path("spamReady").asBoolean()).isTrue();
+        var betaAccount = require("POST", "/mailbox/accounts", account("qq", SECOND, SECRET), 201);
+        String betaId = betaAccount.path("id").asString();
+        assertThat(betaAccount.path("spamError").asString()).isEqualTo("MAIL_SPAM_UNAVAILABLE");
+        assertThat(require("GET", "/mailbox", null, 200).toString()).doesNotContain(SECRET, "encryptedCredential", "credentialCipher");
+        assertThat(jdbc.queryForList("SELECT HEX(credential) FROM mailbox_account", String.class)).hasSize(2)
+                .noneMatch(bytes -> bytes.contains(java.util.HexFormat.of().withUpperCase().formatHex(SECRET.getBytes(StandardCharsets.UTF_8))));
+
+        send(alpha, ALIAS, "双语验证码", "订单号 555555，验证码是 123456。https://example.test/邮件/777777", false);
+        send(beta, SECOND, "第二个独立账号", "Your verification code is 234567.", false);
+        until(() -> total("") == 2);
+        assertThat(require("GET", "/mailbox?recipient=" + ALIAS, null, 200).path("latestCode").path("code").asString()).isEqualTo("123456");
+        assertThat(total(ALIAS)).isEqualTo(1);
+        assertThat(total(SECOND)).isEqualTo(1);
+        require("POST", "/mailbox/accounts/" + alphaId + "/test", null, 200);
+        require("PUT", "/mailbox/accounts/" + alphaId, Map.of("credential", SECRET, "aliases", new String[]{ALIAS}), 200);
+
+        require("PATCH", "/mailbox/accounts/" + alphaId, Map.of("enabled", false), 200);
+        send(alpha, FIRST, "暂停期间", "Verification code 345678", false);
+        send(beta, SECOND, "未暂停的账号", "Verification code 456789", false);
+        until(() -> total(SECOND) == 2);
+        assertThat(total(FIRST)).isZero();
+        require("PATCH", "/mailbox/accounts/" + alphaId, Map.of("enabled", true), 200);
+        until(() -> total(FIRST) == 1);
+
+        require("PUT", "/mailbox/monitor", Map.of("listening", false), 204);
+        send(alpha, FIRST, "手动刷新", "中文校验码 567890", false);
+        require("POST", "/mailbox/refresh", null, 202);
+        until(() -> total(FIRST) == 2);
+        assertThat(require("GET", "/mailbox", null, 200).path("listening").asBoolean()).isFalse();
+        require("PUT", "/mailbox/monitor", Map.of("listening", true), 204);
+
+        String plainLink = LINK + "&suffix=unchanged.";
+        send(alpha, FIRST, "纯文本验证链接", "验证地址\n" + plainLink, false);
+        for (int i = 2; i <= 11; i++) send(alpha, FIRST, "分页用邮件 " + i, "分页测试内容", false);
+        send(alpha, FIRST, "验证链接测试邮件",
+                "<p>核对验证码 654321。</p><img src=\"https://tracking.workbench.invalid/test\">"
+                        + "<a href=\"" + LINK.replace("&", "&amp;") + "\">Verify</a>"
+                        + "<a href=\"https://services.sheerid.com.attacker.invalid/verify/not-valid\">忽略</a>", true);
+        until(() -> total("") == 17);
+        JsonNode secondPage = require("GET", "/mailbox/messages?page=2", null, 200);
+        assertThat(secondPage.path("items").size()).isEqualTo(7);
+        assertThat(secondPage.path("total").asInt()).isEqualTo(17);
+        for (JsonNode item : secondPage.path("items")) {
+            if ("纯文本验证链接".equals(item.path("subject").asString())) {
+                var plainDetail = require("GET", "/mailbox/messages/" + item.path("id").asString(), null, 200);
+                assertThat(plainDetail.path("verificationLinks").get(0).asString()).isEqualTo(plainLink);
+            }
+        }
+        assertThat(secondPage.path("items").valueStream().map(item -> item.path("subject").asString()).toList())
+                .contains("纯文本验证链接");
+        var newest = require("GET", "/mailbox?recipient=" + FIRST, null, 200).path("latestCode");
+        String messageId = newest.path("id").asString();
+        assertThat(newest.path("code").asString()).isEqualTo("654321");
+        var detail = require("GET", "/mailbox/messages/" + messageId, null, 200);
+        assertThat(detail.path("raw").asString()).contains("text/html");
+        assertThat(detail.path("verificationLinks").size()).isOne();
+        assertThat(detail.path("verificationLinks").get(0).asString()).isEqualTo(LINK);
+        assertThat(first.getReceivedMessages()).isNotEmpty().allMatch(mail -> {
+            try {
+                return !mail.isSet(jakarta.mail.Flags.Flag.SEEN);
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        });
+        assertThat(call("GET", "/mailbox/messages/" + messageId, null).headers().firstValue("Cache-Control")).contains("no-store");
+
+        second.stop();
+        send(alpha, FIRST, "另一账号出错后仍收到", "最近收件测试", false);
+        until(() -> total("") == 18 && accountError(betaId));
+        require("DELETE", "/mailbox/accounts/" + betaId, null, 204);
+        assertThat(total(SECOND)).isEqualTo(2);
+
+        appendJunk("垃圾邮件里的验证码", "验证码 765432", false);
+        until(() -> total("") == 19);
+        var spam = require("GET", "/mailbox", null, 200).path("latestCode");
+        assertThat(spam.path("sourceFolder").asString()).isEqualTo("spam");
+        assertThat(spam.path("code").asString()).isEqualTo("765432");
+        var spamDetail = require("GET", "/mailbox/messages/" + spam.path("id").asString(), null, 200).path("message");
+        assertThat(spamDetail.path("sourceFolder").asString()).isEqualTo("spam");
+
+        if ("1".equals(System.getenv("IT_MAILBOX_BROWSER"))) verifyBrowser();
+
+        require("PUT", "/mailbox/accounts/" + alphaId, Map.of("watchSpam", false, "aliases", new String[]{ALIAS}), 200);
+        appendJunk("未监听时的垃圾邮件", "验证码 778811", false);
+        send(alpha, FIRST, "关闭垃圾邮件后仍收到收件箱", "收件箱测试", false);
+        until(() -> total("") == 20);
+        require("PUT", "/mailbox/accounts/" + alphaId, Map.of("watchSpam", true, "aliases", new String[]{ALIAS}), 200);
+        appendJunk("重新启用后的垃圾邮件", "验证码 889922", false);
+        until(() -> total("") == 21);
+        assertThat(require("GET", "/mailbox", null, 200).path("latestCode").path("code").asString()).isEqualTo("889922");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_message WHERE source_folder = 'spam'", Integer.class)).isEqualTo(2);
+        System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
+    }
+
+    private void verifyBrowser() throws Exception {
+        Path script = Path.of("..", "frontend", "scripts", "check-mailbox-console.mjs").toAbsolutePath();
+        Path report = storage.resolve("mailbox-browser.log");
+        var browser = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).redirectOutput(report.toFile());
+        browser.environment().putAll(Map.of("MAILBOX_TEST_API_PORT", Integer.toString(apiPort),
+                "MAILBOX_TEST_SITE_PORT", Integer.toString(webPort), "MAILBOX_TEST_WEB_PASSWORD", WEB_PASSWORD,
+                "MAILBOX_TEST_IMAP_CREDENTIAL", SECRET, "MAILBOX_TEST_LINK", LINK));
+        Process process = browser.start();
+        if (!process.waitFor(90, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("Mailbox browser check timed out");
+        }
+        String output = Files.readString(report);
+        assertThat(process.exitValue()).as("Browser output: %s", output).isZero();
+        System.out.print(output);
+    }
+
+    private static Map<String, Object> account(String provider, String email, String secret) {
+        return Map.of("provider", provider, "email", email, "credential", secret, "aliases", new String[]{ALIAS});
+    }
+
+    private static void send(GreenMailUser user, String recipient, String subject, String body, boolean html) throws Exception {
+        user.deliver(message(recipient, subject, body, html));
+    }
+
+    private static void appendJunk(String subject, String body, boolean create) throws Exception {
+        Properties properties = new Properties();
+        properties.put("mail.imaps.ssl.socketFactory", trust);
+        properties.setProperty("mail.imaps.ssl.checkserveridentity", "true");
+        try (var store = Session.getInstance(properties).getStore("imaps")) {
+            store.connect("127.0.0.1", first.getImaps().getPort(), FIRST, SECRET);
+            Folder junk = store.getFolder("Junk");
+            if (create) assertThat(junk.create(Folder.HOLDS_MESSAGES)).isTrue();
+            junk.appendMessages(new Message[]{message(FIRST, subject, body, false)});
+        }
+    }
+
+    private static MimeMessage message(String recipient, String subject, String body, boolean html) throws Exception {
+        var message = new MimeMessage(Session.getInstance(new Properties()));
+        message.setFrom(new InternetAddress("sender@workbench.test"));
+        message.setRecipients(RecipientType.TO, recipient);
+        message.setHeader("Delivered-To", recipient);
+        message.setSubject(subject, "UTF-8");
+        if (html) message.setContent(body, "text/html; charset=UTF-8");
+        else message.setText(body, "UTF-8");
+        message.saveChanges();
+        return message;
+    }
+
+    private int total(String recipient) {
+        return require("GET", "/mailbox/messages" + (recipient.isEmpty() ? "" : "?recipient=" + recipient), null, 200)
+                .path("total").asInt();
+    }
+
+    private boolean accountError(String accountId) {
+        for (JsonNode account : require("GET", "/mailbox", null, 200).path("accounts")) {
+            if (accountId.equals(account.path("id").asString())) return account.path("connectionError").isString();
+        }
+        return false;
+    }
+
+    private void until(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(22).toNanos();
+        while (!condition.getAsBoolean()) {
+            if (System.nanoTime() >= deadline) throw new AssertionError("Mailbox did not reach expected polling state");
+            Thread.sleep(150);
+        }
+    }
+
+    private JsonNode require(String method, String path, Object data, int expected) {
+        var response = call(method, path, data);
+        assertThat(response.statusCode()).as("%s %s %s", method, path, response.body()).isEqualTo(expected);
+        return response.body().isEmpty() ? json.createObjectNode() : json.readTree(response.body());
+    }
+
+    private HttpResponse<String> call(String method, String path, Object data) {
+        try {
+            var request = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(15));
+            if (!method.equals("GET")) {
+                var csrf = http.send(HttpRequest.newBuilder(uri("/auth/csrf")).GET().build(), HttpResponse.BodyHandlers.ofString());
+                request.header("Origin", "http://127.0.0.1:" + webPort)
+                        .header("X-CSRF-TOKEN", json.readTree(csrf.body()).path("token").asString());
+            }
+            if (data != null) request.header("Content-Type", "application/json");
+            return http.send(request.method(method, data == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(data))).build(), HttpResponse.BodyHandlers.ofString());
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + apiPort + "/api/v1" + path);
+    }
+}

@@ -9,7 +9,7 @@ import BrandMark from '../../shared/BrandMark.vue'
 import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { FileText, FolderPlus, Plus, Search, Shield, RefreshCw, Trash2, Settings, LogOut,
   ChevronsLeft, PanelLeft, Columns2, Code2, Eye, Clock3, Star, Upload, X, ChevronRight, ListTree, Save,
-  FilePlus2, Paperclip, Menu, RotateCcw, Download, House, BookOpen, GraduationCap, GitBranch, MessageSquareText } from 'lucide-vue-next'
+  FilePlus2, Paperclip, Menu, RotateCcw, Download, House, BookOpen, GraduationCap, GitBranch, MessageSquareText, Mail } from 'lucide-vue-next'
 import { diffLines } from 'diff'
 import { api, write, uploadRequest, type UploadProgress, listNotes, ApiError, type Note, type Revision, type RevisionPage, type DeletePreview, type RecycleCandidates, type RecycleRequest, type RecyclePreview, type RecycleResult } from '../../shared/api/client'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -37,6 +37,7 @@ const ReadingView = defineAsyncComponent({ loader: () => import('../reader/Readi
 const readingView = ref<{ prepareLeave: () => Promise<boolean> }>()
 const LearningView = defineAsyncComponent({loader:()=>import('../english/LearningView.vue'),loadingComponent:ContentLoading,errorComponent:ContentLoadError,delay:120})
 const AiChatView = defineAsyncComponent({ loader: () => import('../ai/AiChatView.vue'), loadingComponent: ContentLoading, errorComponent: ContentLoadError, delay: 120 })
+const MailboxView = defineAsyncComponent({ loader: () => import('../mailbox/MailboxView.vue'), loadingComponent: ContentLoading, errorComponent: ContentLoadError, delay: 120 })
 const MindmapView = defineAsyncComponent({loader:()=>import('../mindmap/MindmapView.vue'),loadingComponent:ContentLoading,errorComponent:ContentLoadError,delay:120})
 const mindmapView = ref<{prepareLeave:()=>Promise<boolean>;persistDraft:()=>boolean;save:()=>Promise<void>}>()
 const requestedBook = ref<Note>()
@@ -47,7 +48,7 @@ const vaultView = ref<{ prepareLeave: () => Promise<boolean>; lock: (reason?: st
 const props = defineProps<{ username: string }>()
 const emit = defineEmits<{ logout: []; sessionExpired: [] }>()
 const linkedNotePath = new URLSearchParams(window.location.search).get('note')
-const section = ref<'home' | 'notes' | 'reading' | 'learning' | 'ai' | 'mindmap' | 'sync' | 'settings' | 'vault'>(linkedNotePath ? 'notes' : 'home')
+const section = ref<'home' | 'notes' | 'reading' | 'learning' | 'ai' | 'mailbox' | 'mindmap' | 'sync' | 'settings' | 'vault'>(linkedNotePath ? 'notes' : 'home')
 const settingsTab = ref('appearance')
 const items = ref<Note[]>([])
 const current = ref<Note>()
@@ -602,6 +603,11 @@ async function showAi() {
   section.value = 'ai'
   mobileNav.value = false
 }
+async function showMailbox() {
+  if (!await leaveNote()) return
+  section.value = 'mailbox'
+  mobileNav.value = false
+}
 async function showMindmap() { if (!await leaveNote()) return; section.value='mindmap';mobileNav.value=false }
 
 async function showReading(file?: Note) {
@@ -941,6 +947,7 @@ onBeforeUnmount(() => { ++openSerial; openController?.abort(); window.clearTimeo
         <AButton data-nav="reading" :class="{ active: section === 'reading' }" :aria-current="section === 'reading' ? 'page' : undefined" @click="showReading()"><BookOpen :size="18" />阅读</AButton>
         <AButton data-nav="learning" :class="{ active: section === 'learning' }" :aria-current="section === 'learning' ? 'page' : undefined" @click="showLearning"><GraduationCap :size="18" />学习</AButton>
         <AButton data-nav="ai" :class="{ active: section === 'ai' }" :aria-current="section === 'ai' ? 'page' : undefined" @click="showAi"><MessageSquareText :size="18" aria-hidden="true" />AI 聊天</AButton>
+        <AButton data-nav="mailbox" :class="{ active: section === 'mailbox' }" :aria-current="section === 'mailbox' ? 'page' : undefined" @click="showMailbox"><Mail :size="18" aria-hidden="true" />邮箱控制台</AButton>
         <AButton data-nav="mindmap" :class="{ active: section === 'mindmap' }" :aria-current="section === 'mindmap' ? 'page' : undefined" @click="showMindmap"><GitBranch :size="18" />思维导图</AButton>
         <AButton data-nav="vault" :class="{ active: section === 'vault' }" :aria-current="section === 'vault' ? 'page' : undefined" @click="showVault"><Shield :size="18" />密码保险库</AButton>
         <AButton data-nav="sync" :class="{ active: section === 'sync' }" :aria-current="section === 'sync' ? 'page' : undefined" @click="showSync"><RefreshCw :size="18" />同步中心</AButton>
@@ -958,6 +965,10 @@ onBeforeUnmount(() => { ++openSerial; openController?.abort(); window.clearTimeo
     <main v-if="section === 'ai'" v-content-motion="section" class="home-main">
       <AiChatView :username="username" :navigation-open="mobileNav"
         @toggle-navigation="mobileNav = !mobileNav" @settings="showSettings('ai')" />
+    </main>
+    <main v-if="section === 'mailbox'" v-content-motion="section" class="home-main">
+      <header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav = !mobileNav" aria-label="显示导航"><Menu :size="20" /></AButton><span>邮箱控制台</span></div></header>
+      <MailboxView />
     </main>
     <main v-if="section === 'mindmap'" v-content-motion="section" class="home-main mindmap-main"><header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav=!mobileNav" aria-label="显示导航"><Menu :size="20" /></AButton><span>思维导图</span></div></header><MindmapView ref="mindmapView" :username="username" /></main>
     <main v-if="section === 'reading'" v-content-motion="section" class="home-main">

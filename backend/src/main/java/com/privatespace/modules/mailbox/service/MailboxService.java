@@ -1,0 +1,21 @@
+package com.privatespace.modules.mailbox.service;
+
+import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.CreateRequest;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.UpdateRequest;
+
+public interface MailboxService {
+    StatusResponse status(int owner, String recipient);
+    AccountResponse add(int owner, CreateRequest request);
+    AccountResponse edit(int owner, String id, UpdateRequest request);
+    AccountResponse test(int owner, String id);
+    AccountResponse setEnabled(int owner, String id, boolean enabled);
+    void remove(int owner, String id);
+    void setListening(int owner, boolean listening);
+    void refresh(int owner);
+    HistoryResponse history(int owner, String recipient, int page, int pageSize);
+    DetailResponse detail(int owner, long id);
+}

@@ -42,6 +42,20 @@ $aiKeyPath = Join-Path $projectRoot 'deploy/ai-encryption-key.local'
 if (-not $env:PRIVATE_SPACE_AI_ENCRYPTION_KEY -and (Test-Path -LiteralPath $aiKeyPath)) {
     $env:PRIVATE_SPACE_AI_ENCRYPTION_KEY = [IO.File]::ReadAllText($aiKeyPath).Trim()
 }
+$mailKeyPath = Join-Path $projectRoot 'deploy/mail-encryption-key.local'
+if (-not $env:PRIVATE_SPACE_MAIL_ENCRYPTION_KEY) {
+    if (-not (Test-Path -LiteralPath $mailKeyPath)) {
+        $mailKey = [Text.Encoding]::ASCII.GetBytes(
+            [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
+        $keyFile = [IO.File]::Open($mailKeyPath, [IO.FileMode]::CreateNew)
+        try {
+            $keyFile.Write($mailKey, 0, $mailKey.Length)
+        } finally {
+            $keyFile.Dispose()
+        }
+    }
+    $env:PRIVATE_SPACE_MAIL_ENCRYPTION_KEY = [IO.File]::ReadAllText($mailKeyPath).Trim()
+}
 if ($IsWindows -and -not $env:PRIVATE_SPACE_READING_PROXY_URL) {
     # Only reading-source traffic follows the existing Windows proxy; local Office/API traffic is unchanged.
     $readingTarget = [Uri]'https://www.nasa.gov/feed/'

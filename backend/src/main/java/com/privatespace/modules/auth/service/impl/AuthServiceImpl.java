@@ -36,6 +36,15 @@ public class AuthServiceImpl implements AuthService {
     public boolean initialized() { return mapper.account() != null; }
     public String username() { return mapper.account().username(); }
 
+    @Override
+    public int requireAccountId(String authenticatedUsername) {
+        var account = mapper.account();
+        if (account == null || !account.username().equals(authenticatedUsername)) {
+            throw new ApiException(401, "UNAUTHENTICATED", "请先登录。");
+        }
+        return account.id();
+    }
+
     @Transactional
     public void initialize(CredentialsRequest request) {
         if (initialized()) throw new ApiException(409, "ALREADY_INITIALIZED", "账户已创建，请直接登录。");

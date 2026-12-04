@@ -7,6 +7,7 @@ import java.util.List;
 public interface AuthService {
     boolean initialized();
     String username();
+    int requireAccountId(String authenticatedUsername);
     void initialize(CredentialsRequest request);
     String login(CredentialsRequest request, String remoteAddress);
     boolean valid(String token);
