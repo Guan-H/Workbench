@@ -1,5 +1,13 @@
 # 私有空间部署记录
 
+## 2026-12-06 笔记文件夹右键上传发布
+
+北京时间 02:30:34 完成发布 `preview-20261206-e777fee`，来源为已推送 `main` 的 `e777fee0a0c6670089fc8268dfbf0e4295f68771`。Git 源码归档 SHA-256 为 `2ac62dc3d6e55efb68fa152b1db2cc4155951d1a6f90a3bf924bd985a4bec09e`。右键笔记文件夹可选择一个或多个文件，预检和确认后保存到该目录。
+
+生产前端类型检查、打包和 Caddy 配置校验通过。02:30:00 开始切换 Web，02:30:34 完成就绪和公网检查。Web 镜像 ID 为 `sha256:1f5918ae958132086fa0ba40400f6bdcc1f5a27b205191b65fc21b5ca1ed4988`。后端沿用 `preview-20261205-2ebdfa0`，后端、MySQL、WordPress 容器身份和 Web 的两个 Caddy 卷通过复核。Flyway 保持 V45，失败迁移数为零。保留旧 Web 镜像和发布目录，数据备份沿用上次 V45 发布归档。
+
+公网 HTTPS 200、HTTP 308、后端就绪、匿名笔记及上传接口访问限制、安全 Cookie 和同步助手下载摘要通过核对。真实 Chrome 打开公网登录页，无页面脚本异常。实际获取的新版入口 `/assets/index-C99rB50a.js` 包含右键上传流程，SHA-256 `05ccde0ddaa2fcd599d2f0a425971bb02ab4649592112e4123006f1531239792` 与候选镜像一致。真实上传、重名拦截及重启后回读已在独立环境验证。未登录生产账号或写入测试文件。整套 `NotesIT` 在后续首页文档区高度断言处失败。
+
 ## 2026-12-05 邮箱新邮件置顶与标记发布
 
 北京时间 21:39:49 完成发布 `preview-20261205-2ebdfa0`，来源为已推送 `main` 的 `2ebdfa01e410eba56dffaac910f8636245cf6c3f`。Git 源码归档 SHA-256 为 `39571fc25ae778d6a55f85440876c04811493663117393d862d47c97f7be9ded`。全部监听时，收到新邮件的账号会置顶并显示 `New`，点击账号后清除已展示的标记。已有邮件和手动历史补收不触发标记。
@@ -261,15 +269,17 @@ Internet
 
 ## 7. 运维与首次初始化
 
-生产配置使用独立发布目录；先从当前后端的 Compose 标签取得真实配置位置，不能继续在旧源码目录执行升级。以下命令在已授权服务器执行，保持原 project 名 `workbench`：
+生产配置使用独立发布目录。发布记录中的 `source_root` 指向当前 Compose 配置所在的源码目录。只发布 Web 时，后端容器标签仍指向其原部署目录，可与同一记录的 `backend_source_root` 相互核对。以下命令在已授权服务器执行，使用原项目名 `workbench`。
 
 ```bash
-PROD_DIR="$(sudo docker inspect workbench-backend-1 --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')"
-test -n "$PROD_DIR"
-sudo test -f "$PROD_DIR/.env"
+SOURCE_ROOT="$(sudo sed -n 's/^source_root=//p' /opt/workbench/active-release.txt)"
+test -n "$SOURCE_ROOT" || exit 1
+PROD_DIR="$SOURCE_ROOT/deploy/production"
+sudo test -f "$PROD_DIR/.env" || exit 1
 dc() {
   sudo docker compose -p workbench --project-directory "$PROD_DIR" \
-    --env-file "$PROD_DIR/.env" -f "$PROD_DIR/compose.yml" "$@"
+    --env-file "$PROD_DIR/.env" -f "$PROD_DIR/compose.yml" \
+    -f "$PROD_DIR/compose.ai.yml" -f "$PROD_DIR/compose.mailbox.yml" "$@"
 }
 dc ps
 dc logs --tail=200 backend web mysql
