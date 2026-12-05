@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref } from 'vue'
-import { Alert as AAlert, Button as AButton, Checkbox as ACheckbox, Select as ASelect, Tag as ATag, Textarea as ATextarea } from 'ant-design-vue'
+import { Alert as AAlert, Button as AButton, Checkbox as ACheckbox, Tag as ATag, Textarea as ATextarea } from 'ant-design-vue'
 import { ListPlus } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
 import { ApiError } from '../../shared/api/client'
+import MailboxProviderSelect from './MailboxProviderSelect.vue'
 import { mailboxApi, providers, type MailboxAccount, type MailProvider } from './mailbox-api'
 
 const props = defineProps<{ accounts: readonly MailboxAccount[] }>()
@@ -11,7 +12,6 @@ const emit = defineEmits<{ close: []; finished: [] }>()
 
 const maxAccounts = 20
 const provider = ref<MailProvider>('alibaba')
-const providerOptions = (Object.keys(providers) as MailProvider[]).map(value => ({ value, label: providers[value].label }))
 const watchSpam = ref(true)
 const includeHistory = ref(true)
 const syncAllFolders = ref(true)
@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
       <div v-if="!results.length" class="mail-account-fields">
         <div class="mail-account-field">
           <label for="mail-batch-provider">邮箱服务商</label>
-          <ASelect id="mail-batch-provider" v-model:value="provider" :options="providerOptions" />
+          <MailboxProviderSelect id="mail-batch-provider" v-model:value="provider" />
         </div>
         <div class="mail-account-field">
           <label for="mail-batch-input">邮箱账号与{{ providers[provider].credential }}</label>

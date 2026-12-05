@@ -1883,4 +1883,10 @@ V44 将 `POST /api/v1/mailbox/accounts/{id}/backfill` 改为一次性补收。�
 
 V45 为正常入库邮件增加 `new_arrival`，并为各账号保存 `seen_arrival_id`。全局监听写入的新邮件按 IMAP 内部收件日期排除接入前的历史，专用补收任务写入时不生成提示，已有入库邮件不会因重试重复标记。全局监听状态接口返回按最新入库编号排序的 `newArrivals`，编号为字符串。`PUT /api/v1/mailbox/accounts/{id}/seen-arrival` 按当前展示的 `messageId` 单调推进该账号的确认位置，服务端校验工作台账户、邮箱和邮件关联。该位置仅用于工作台 UI，不更新 IMAP 已读标记。
 
+状态接口同时返回 `latestMessage` 和 `latestArrival`。`latestMessage` 复用历史查询的收件时间与编号顺序，限定当前邮箱和收件地址，独立于历史分页与文件夹筛选。`latestArrival` 为全局最新一条待查看到达记录的邮件摘要，独立于界面全部筛选。摘要只取信封元信息，点击后沿用详情接口读取正文。两者没有值时返回 `null`。打开带标记的邮件使用该邮件编号确认，同一账号随后到达的邮件可继续提示。
+
+V46 扩展监听范围。`mailbox_monitor.selected_only` 区分全部已启用账号和所选账号，`mailbox_account.monitor_selected` 保存所选成员。迁移复制 V42 的单邮箱范围并保留全局开关。`PUT /api/v1/mailbox/accounts/{id}/monitor` 接收 `{ listening }`，校验归属，按当前模式独立启停该账号。全局停止状态下启动一个账号时，从该账号建立新的选择范围。变动成员只更新其账号修订号，其他账号的连接和收件进度可继续使用。全部与所选模式切换或全局启停仍通过监听代次保护。空选择回到全局停止，删除和停止其他成员时保留现有范围。
+
+`GET /api/v1/mailbox` 返回 `selectedOnly` 和 `selectedAccountIds`，所选范围只有一个成员时仍提供原 `focusedAccountId`。全局 `PUT /api/v1/mailbox/monitor` 支持 `resumeScope: true` 继续此前范围，旧 `accountId` 参数仍表示显式替换为一个账号。定时和手动收取核对当前账号修订和范围，所选账号实时到达也使用 `New` 标记。
+
 凭据处理接口仅返回状态和必要元数据。邮件详情接口保留纯文本 `body`、MIME 原文 `raw` 与筛选过的 SheerID 链接，从已保存的 MIME 字节即时生成可选 `bodyHtml`，优先展示 HTML 备选正文，并保留标题、段落、列表、引用和数据表格。服务端在 jsoup 白名单清理前，将声明为展示用途的表格以及缺少表头、标题和重复多列数据的布局网格按行展开，跳过空单元格。浏览器用现有 DOMPurify 再清理。外链、外部图片、表单和发件方 CSS 均不进入正文视图。没有可用 HTML 预览时使用纯文本，原文继续按文本展示。确认链接的 GET 请求由用户浏览器在新标签页发起。 [MIME 备选格式](https://www.rfc-editor.org/rfc/rfc2046) [jsoup 白名单](https://jsoup.org/apidocs/org/jsoup/safety/Safelist) [W3C 数据表格与布局表格](https://www.w3.org/WAI/tutorials/tables/tips/)

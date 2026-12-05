@@ -16,7 +16,8 @@ public interface MailboxService {
     void markArrivalSeen(int owner, String id, long messageId);
     void remove(int owner, String id);
     void backfill(int owner, String id);
-    void setListening(int owner, boolean listening, String accountId);
+    void setListening(int owner, boolean listening, String accountId, boolean resumeScope);
+    void setAccountListening(int owner, String id, boolean listening);
     void refresh(int owner);
     HistoryResponse history(int owner, String accountId, String recipient, String folder, int page, int pageSize);
     DetailResponse detail(int owner, long id);

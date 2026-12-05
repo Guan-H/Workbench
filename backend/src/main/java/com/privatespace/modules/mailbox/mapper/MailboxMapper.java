@@ -21,7 +21,7 @@ public interface MailboxMapper {
     String ACCOUNT_FIELDS = "id, owner_id, provider, email, aliases, credential, enabled, revision,"
             + " uid_validity, last_uid, last_checked_at, connection_error,"
             + " watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error,"
-            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error, created_at";
+            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error, created_at, monitor_selected";
     String MESSAGE_FIELDS = "m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder, m.remote_folder";
     String MESSAGE_FILTER = """
             <if test="accountId != null">AND m.mailbox_id = #{accountId}</if>
@@ -64,28 +64,43 @@ public interface MailboxMapper {
     @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE backfill_state = 'running'")
     List<MailboxAccountEntity> backfillingAccounts();
 
-    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE owner_id = #{owner}")
+    @Select("SELECT owner_id, listening, generation, selected_only FROM mailbox_monitor WHERE owner_id = #{owner}")
     MailboxMonitorEntity monitor(int owner);
 
-    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE owner_id = #{owner} FOR UPDATE")
+    @Select("SELECT owner_id, listening, generation, selected_only FROM mailbox_monitor WHERE owner_id = #{owner} FOR UPDATE")
     MailboxMonitorEntity lockMonitor(int owner);
 
-    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE listening = TRUE")
+    @Select("SELECT owner_id, listening, generation, selected_only FROM mailbox_monitor WHERE listening = TRUE")
     List<MailboxMonitorEntity> activeMonitors();
 
     @Insert("""
-            INSERT INTO mailbox_monitor (owner_id, listening) VALUES (#{owner}, TRUE)
+            INSERT INTO mailbox_monitor (owner_id, listening) VALUES (#{owner}, #{listening})
             ON DUPLICATE KEY UPDATE owner_id = owner_id
             """)
-    void ensureMonitor(int owner);
+    void ensureMonitor(int owner, boolean listening);
 
     @Update("""
             UPDATE mailbox_monitor
-               SET generation = generation + (listening <> #{listening} OR NOT (focused_account_id <=> #{accountId})),
-                   listening = #{listening}, focused_account_id = #{accountId}
+               SET generation = generation + (listening <> #{listening} OR selected_only <> #{selectedOnly}),
+                   listening = #{listening}, selected_only = #{selectedOnly}
              WHERE owner_id = #{owner}
             """)
-    void setMonitor(int owner, boolean listening, String accountId);
+    void setMonitor(int owner, boolean listening, boolean selectedOnly);
+
+    @Update("""
+            UPDATE mailbox_account SET monitor_selected = FALSE, revision = revision + 1
+            WHERE owner_id = #{owner} AND monitor_selected = TRUE AND NOT (id <=> #{keepId})
+            """)
+    void clearMonitorSelection(int owner, String keepId);
+
+    @Update("""
+            UPDATE mailbox_account SET monitor_selected = #{selected}, enabled = #{enabled}, revision = revision + 1
+            WHERE owner_id = #{owner} AND id = #{id} AND (monitor_selected <> #{selected} OR enabled <> #{enabled})
+            """)
+    int setMonitorSelected(int owner, String id, boolean selected, boolean enabled);
+
+    @Select("SELECT EXISTS (SELECT 1 FROM mailbox_account WHERE owner_id = #{owner} AND monitor_selected = TRUE)")
+    boolean hasMonitorSelection(int owner);
 
     @Insert("""
             INSERT INTO mailbox_account (id, owner_id, provider, email, aliases, credential, uid_validity,
@@ -237,8 +252,17 @@ public interface MailboxMapper {
 
     @Select("<script>SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.code IS NOT NULL"
             + " AND m.source_folder IN ('inbox', 'spam')"
-            + MESSAGE_FILTER + " ORDER BY m.received_at DESC, m.id DESC LIMIT 1</script>")
-    MailboxMessageSummary latestCode(int owner, String accountId, String address);
+            + MESSAGE_FILTER + """
+             <if test="selectedOnly">
+                 AND EXISTS (SELECT 1 FROM mailbox_account a WHERE a.owner_id = m.owner_id AND a.id = m.mailbox_id
+                             AND a.monitor_selected = TRUE AND a.enabled = TRUE)
+             </if>
+             ORDER BY m.received_at DESC, m.id DESC LIMIT 1</script>
+            """)
+    MailboxMessageSummary latestCode(int owner, String accountId, String address, boolean selectedOnly);
+
+    @Select("SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.id = #{id}")
+    MailboxMessageSummary summary(int owner, long id);
 
     @Select("SELECT " + MESSAGE_FIELDS + ", m.body, m.raw_message, m.detail_status, m.verification_links "
             + "FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.id = #{id}")

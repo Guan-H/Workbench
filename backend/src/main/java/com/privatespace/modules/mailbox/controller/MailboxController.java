@@ -2,6 +2,7 @@ package com.privatespace.modules.mailbox.controller;
 
 import com.privatespace.modules.auth.service.AuthService;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountMonitorRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.CreateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.EnabledRequest;
@@ -88,7 +89,13 @@ public class MailboxController {
     @PutMapping("/monitor")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void listen(Principal principal, @Valid @RequestBody MonitorRequest request) {
-        mailbox.setListening(owner(principal), request.listening(), request.accountId());
+        mailbox.setListening(owner(principal), request.listening(), request.accountId(), Boolean.TRUE.equals(request.resumeScope()));
+    }
+
+    @PutMapping("/accounts/{id}/monitor")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void listenToAccount(Principal principal, @PathVariable String id, @Valid @RequestBody AccountMonitorRequest request) {
+        mailbox.setAccountListening(owner(principal), id, request.listening());
     }
 
     @PostMapping("/refresh")

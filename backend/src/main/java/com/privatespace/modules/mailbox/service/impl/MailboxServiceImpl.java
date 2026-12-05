@@ -7,6 +7,7 @@ import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.FolderResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.MessageResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.NewArrival;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.UpdateRequest;
 import com.privatespace.modules.mailbox.entity.MailFolder;
@@ -32,7 +33,6 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -57,16 +57,22 @@ public class MailboxServiceImpl implements MailboxService {
     public StatusResponse status(int owner, String accountId, String recipient) {
         String filter = filter(recipient);
         var monitor = mapper.monitor(owner);
-        String focusedAccountId = monitor == null ? null : monitor.focusedAccountId();
         var accounts = mapper.accounts(owner);
         var selected = accounts.stream().filter(account -> account.id().equals(accountId)).findFirst().orElse(null);
-        var latest = message(mapper.latestCode(owner, accountId, filter), filter);
-        var unfiltered = filter == null && Objects.equals(accountId, focusedAccountId) ? latest
-                : message(mapper.latestCode(owner, focusedAccountId, null), null);
+        boolean selectedOnly = monitor != null && monitor.selectedOnly();
+        List<String> selectedIds = selectedOnly ? accounts.stream().filter(MailboxAccountEntity::monitorSelected)
+                .map(MailboxAccountEntity::id).toList() : List.of();
+        String focusedAccountId = selectedIds.size() == 1 ? selectedIds.get(0) : null;
+        var latest = message(mapper.latestCode(owner, accountId, filter, false), filter);
+        var unfiltered = filter == null && !selectedOnly && accountId == null ? latest
+                : message(mapper.latestCode(owner, null, null, selectedOnly), null);
         boolean listening = monitor != null && monitor.listening();
+        var latestMessage = mapper.history(owner, accountId, filter, null, 1, 0).stream().findFirst().orElse(null);
+        List<NewArrival> arrivals = listening ? mapper.newArrivals(owner) : List.of();
+        var latestArrival = arrivals.isEmpty() ? null : mapper.summary(owner, Long.parseLong(arrivals.get(0).messageId()));
         return new StatusResponse(listening, focusedAccountId, cipher.ready(),
                 accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected),
-                listening && focusedAccountId == null ? mapper.newArrivals(owner) : List.of());
+                arrivals, message(latestMessage, filter), message(latestArrival, null), selectedOnly, selectedIds);
     }
 
     @Override
@@ -91,10 +97,10 @@ public class MailboxServiceImpl implements MailboxService {
         var account = new MailboxAccountEntity(id, owner, provider.id(), email, aliases,
                 cipher.encrypt(owner, id, provider.id(), email, credential), true, 1, baseline.uidValidity(),
                 baseline.lastUid(), null, null, watchSpam, spam.path(), spam.validity(), spam.uid(), spam.error(),
-                syncAllFolders, includeHistory, null, null, null, null);
+                syncAllFolders, includeHistory, null, null, null, null, false);
         try {
             transactions.executeWithoutResult(status -> {
-                mapper.ensureMonitor(owner);
+                mapper.ensureMonitor(owner, true);
                 mapper.insertAccount(account);
             });
         } catch (DuplicateKeyException ignored) {
@@ -177,7 +183,7 @@ public class MailboxServiceImpl implements MailboxService {
         transactions.executeWithoutResult(status -> {
             var monitor = mapper.lockMonitor(owner);
             if (mapper.removeAccount(owner, id) == 0) throw accountMissing();
-            if (monitor != null && id.equals(monitor.focusedAccountId())) mapper.setMonitor(owner, false, null);
+            if (monitor != null && monitor.selectedOnly()) stopWhenSelectionEmpty(owner);
         });
         poller.invalidate(id);
     }
@@ -198,20 +204,58 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
-    public void setListening(int owner, boolean listening, String accountId) {
+    public void setListening(int owner, boolean listening, String accountId, boolean resumeScope) {
         transactions.executeWithoutResult(status -> {
-            mapper.ensureMonitor(owner);
+            mapper.ensureMonitor(owner, false);
             var monitor = mapper.lockMonitor(owner);
             if (listening && accountId != null) {
                 var account = mapper.lockAccount(owner, accountId);
                 if (account == null) throw accountMissing();
                 requireBackfillStopped(account);
-                mapper.setEnabled(owner, accountId, true);
+                selectFirstAccount(owner, accountId);
+            } else {
+                boolean selectedOnly = monitor.selectedOnly() && (!listening || resumeScope);
+                if (monitor.selectedOnly() && !selectedOnly) mapper.clearMonitorSelection(owner, null);
+                mapper.setMonitor(owner, listening, selectedOnly);
             }
-            mapper.setMonitor(owner, listening, listening ? accountId : monitor.focusedAccountId());
         });
         if (listening) poller.request(owner, false);
         else mapper.accounts(owner).forEach(account -> poller.invalidate(account.id()));
+    }
+
+    @Override
+    public void setAccountListening(int owner, String id, boolean listening) {
+        boolean changed = Boolean.TRUE.equals(transactions.execute(status -> {
+            mapper.ensureMonitor(owner, false);
+            var monitor = mapper.lockMonitor(owner);
+            var account = mapper.lockAccount(owner, id);
+            if (account == null) throw accountMissing();
+            if (listening) {
+                requireBackfillStopped(account);
+                if (!monitor.listening()) {
+                    selectFirstAccount(owner, id);
+                    return true;
+                }
+                return (monitor.selectedOnly() ? mapper.setMonitorSelected(owner, id, true, true)
+                        : mapper.setEnabled(owner, id, true)) > 0;
+            }
+            if (!monitor.selectedOnly()) return mapper.setEnabled(owner, id, false) > 0;
+            boolean removed = mapper.setMonitorSelected(owner, id, false, account.enabled()) > 0;
+            if (removed) stopWhenSelectionEmpty(owner);
+            return removed;
+        }));
+        if (listening) poller.request(owner, false);
+        else if (changed) poller.invalidate(id);
+    }
+
+    private void selectFirstAccount(int owner, String id) {
+        mapper.clearMonitorSelection(owner, id);
+        mapper.setMonitorSelected(owner, id, true, true);
+        mapper.setMonitor(owner, true, true);
+    }
+
+    private void stopWhenSelectionEmpty(int owner) {
+        if (!mapper.hasMonitorSelection(owner)) mapper.setMonitor(owner, false, false);
     }
 
     @Override

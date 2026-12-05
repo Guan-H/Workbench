@@ -1,7 +1,7 @@
 package com.privatespace.modules.mailbox.entity;
 
-public record MailboxMonitorEntity(int ownerId, boolean listening, long generation, String focusedAccountId) {
-    public boolean includes(String accountId) {
-        return focusedAccountId == null || focusedAccountId.equals(accountId);
+public record MailboxMonitorEntity(int ownerId, boolean listening, long generation, boolean selectedOnly) {
+    public boolean includes(MailboxAccountEntity account) {
+        return !selectedOnly || account.monitorSelected();
     }
 }

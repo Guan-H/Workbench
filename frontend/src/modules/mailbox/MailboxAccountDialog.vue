@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Alert as AAlert, Button as AButton, Checkbox as ACheckbox, Input as AInput, InputPassword as AInputPassword, Select as ASelect, Textarea as ATextarea } from 'ant-design-vue'
+import { Alert as AAlert, Button as AButton, Checkbox as ACheckbox, Input as AInput, InputPassword as AInputPassword, Textarea as ATextarea } from 'ant-design-vue'
 import { Mail } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
+import MailboxProviderSelect from './MailboxProviderSelect.vue'
 import { mailboxApi, mailboxError, providers, type MailboxAccount, type MailProvider } from './mailbox-api'
 
 const props = defineProps<{ account?: MailboxAccount }>()
@@ -15,7 +16,6 @@ const credential = ref('')
 const watchSpam = ref(props.account?.watchSpam ?? true)
 const includeHistory = ref(true)
 const syncAllFolders = ref(props.account ? props.account.syncAllFolders : true)
-const providerOptions = (Object.keys(providers) as MailProvider[]).map(value => ({ value, label: providers[value].label }))
 const saving = ref(false)
 const error = ref('')
 
@@ -61,7 +61,7 @@ async function save() {
         <div class="mail-account-identity">
           <div class="mail-account-field">
             <label for="mail-provider">邮箱服务商</label>
-            <ASelect id="mail-provider" v-model:value="provider" :options="providerOptions" :disabled="!!account || saving" />
+            <MailboxProviderSelect id="mail-provider" v-model:value="provider" :disabled="!!account || saving" />
           </div>
           <div class="mail-account-field">
             <label for="mail-address">邮箱地址</label>

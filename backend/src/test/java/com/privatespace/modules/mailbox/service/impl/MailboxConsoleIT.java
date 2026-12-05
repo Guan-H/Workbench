@@ -191,13 +191,18 @@ class MailboxConsoleIT {
         send(alpha, ALIAS, "双语验证码", "订单号 555555，验证码是 123456。https://example.test/邮件/777777", false);
         send(beta, SECOND, "第二个独立账号", "Your verification code is 234567.", false);
         until(() -> total("") == 2);
-        var arrivals = require("GET", "/mailbox", null, 200).path("newArrivals");
+        var statusWithArrivals = require("GET", "/mailbox", null, 200);
+        var arrivals = statusWithArrivals.path("newArrivals");
         assertThat(arrivals.valueStream().map(item -> item.path("accountId").asString()).toList()).containsExactlyInAnyOrder(alphaId, betaId);
+        assertThat(statusWithArrivals.path("latestArrival").path("id").asString()).isEqualTo(arrivals.get(0).path("messageId").asString());
         String betaArrivalId = arrivals.valueStream().filter(item -> betaId.equals(item.path("accountId").asString()))
                 .findFirst().orElseThrow().path("messageId").asString();
         require("PUT", "/mailbox/accounts/" + alphaId + "/seen-arrival", Map.of("messageId", betaArrivalId), 204);
         assertThat(require("GET", "/mailbox", null, 200).path("newArrivals").size()).isEqualTo(2);
-        assertThat(require("GET", "/mailbox?recipient=" + ALIAS, null, 200).path("latestCode").path("code").asString()).isEqualTo("123456");
+        var filteredStatus = require("GET", "/mailbox?recipient=" + ALIAS, null, 200);
+        assertThat(filteredStatus.path("latestCode").path("code").asString()).isEqualTo("123456");
+        assertThat(filteredStatus.path("latestMessage").path("subject").asString()).isEqualTo("双语验证码");
+        assertThat(filteredStatus.path("latestArrival").path("id").asString()).isEqualTo(arrivals.get(0).path("messageId").asString());
         assertThat(total(ALIAS)).isEqualTo(1);
         assertThat(total(SECOND)).isEqualTo(1);
         require("POST", "/mailbox/accounts/" + alphaId + "/test", null, 200);
@@ -407,8 +412,32 @@ class MailboxConsoleIT {
         assertThat(jdbc.queryForObject("SELECT last_checked_at FROM mailbox_account WHERE id = ?", LocalDateTime.class, otherId)).isEqualTo(otherChecked);
         assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isZero();
 
+        require("PUT", "/mailbox/monitor", Map.of("listening", true, "resumeScope", true), 204);
+        String otherMonitor = "/mailbox/accounts/" + otherId + "/monitor";
+        long generation = jdbc.queryForObject("SELECT generation FROM mailbox_monitor WHERE owner_id = 1", Long.class);
+        long alphaRevision = jdbc.queryForObject("SELECT revision FROM mailbox_account WHERE id = ?", Long.class, alphaId);
+        require("PUT", otherMonitor, Map.of("listening", true), 204);
+        var both = require("GET", "/mailbox", null, 200);
+        assertThat(both.path("selectedOnly").asBoolean()).isTrue();
+        assertThat(both.path("selectedAccountIds").valueStream().map(JsonNode::asString).toList()).containsExactlyInAnyOrder(alphaId, otherId);
+        assertThat(jdbc.queryForObject("SELECT generation FROM mailbox_monitor WHERE owner_id = 1", Long.class)).isEqualTo(generation);
+        assertThat(jdbc.queryForObject("SELECT revision FROM mailbox_account WHERE id = ?", Long.class, alphaId)).isEqualTo(alphaRevision);
+        send(other, otherAddress, "新增监听账号仍收件", "验证码 345604", false);
+        send(alpha, ALIAS, "原监听账号继续收件", "验证码 345605", false);
+        until(() -> require("GET", otherHistory, null, 200).path("total").asInt() == 2
+                && require("GET", alphaAliasHistory, null, 200).path("total").asInt() == 4);
+
+        require("PUT", otherMonitor, Map.of("listening", false), 204);
+        require("PUT", otherMonitor, Map.of("listening", false), 204);
+        assertThat(require("GET", "/mailbox", null, 200).path("selectedAccountIds").valueStream()
+                .map(JsonNode::asString).toList()).containsExactly(alphaId);
+        send(other, otherAddress, "停止后暂不收取", "验证码 345606", false);
+        send(alpha, ALIAS, "其他账号仍在监听", "验证码 345607", false);
+        until(() -> require("GET", alphaAliasHistory, null, 200).path("total").asInt() == 5);
+        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isEqualTo(2);
+
         require("PUT", "/mailbox/monitor", Map.of("listening", true), 204);
-        until(() -> require("GET", otherHistory, null, 200).path("total").asInt() == 1);
+        until(() -> require("GET", otherHistory, null, 200).path("total").asInt() == 3);
         assertThat(require("GET", "/mailbox", null, 200).path("focusedAccountId").isNull()).isTrue();
         assertThat(require("GET", "/mailbox?accountId=" + otherId + "&recipient=" + ALIAS, null, 200)
                 .path("latestCode").path("code").asString()).isEqualTo("345601");
@@ -417,8 +446,8 @@ class MailboxConsoleIT {
         var removed = require("GET", "/mailbox", null, 200);
         assertThat(removed.path("focusedAccountId").isNull()).isTrue();
         assertThat(removed.path("listening").asBoolean()).isFalse();
-        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isEqualTo(1);
-        System.out.println("PASS: focused scheduled and manual IMAPS, account-scoped history, resume all, and removal.");
+        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isEqualTo(3);
+        System.out.println("PASS: scheduled and manual IMAPS, independent start and stop, resume all, and removal.");
     }
 
     private void verifyBrowser(GreenMailUser lateArrival, String lateMailbox) throws Exception {

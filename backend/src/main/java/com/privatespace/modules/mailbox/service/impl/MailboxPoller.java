@@ -67,7 +67,7 @@ final class MailboxPoller {
         Set<JobKey> active = new HashSet<>();
         for (MailboxAccountEntity account : mapper.enabledAccounts()) {
             MailboxMonitorEntity monitor = monitors.get(account.ownerId());
-            if (monitor != null && monitor.includes(account.id())) {
+            if (monitor != null && monitor.includes(account)) {
                 for (JobKey key : keys(account)) {
                     active.add(key);
                     dispatch(key, account, monitor, false);
@@ -84,7 +84,7 @@ final class MailboxPoller {
         MailboxMonitorEntity monitor = mapper.monitor(owner);
         if (monitor == null || (!manual && !monitor.listening())) return;
         for (MailboxAccountEntity account : mapper.accounts(owner)) {
-            if (!account.enabled() || !monitor.includes(account.id())) continue;
+            if (!account.enabled() || !monitor.includes(account)) continue;
             for (JobKey key : keys(account)) dispatch(key, account, monitor, manual);
         }
     }
@@ -240,7 +240,7 @@ final class MailboxPoller {
         MailboxAccountEntity current = mapper.account(scheduled.ownerId(), scheduled.id());
         if (!available(current, source) || current.revision() != scheduled.revision()) return;
         MailboxMonitorEntity state = mapper.monitor(current.ownerId());
-        if (state == null || state.generation() != monitor.generation() || !state.includes(current.id())) return;
+        if (state == null || state.generation() != monitor.generation() || !state.includes(current)) return;
         if (source == MailFolder.OTHER) {
             checkOtherFolders(job, current, state, manual);
             return;
@@ -364,14 +364,14 @@ final class MailboxPoller {
     private MailboxAccountEntity lockCurrent(MailFolder source, MailboxAccountEntity snapshot, MailboxMonitorEntity state) {
         // A scope change invalidates results from checks already in flight.
         MailboxMonitorEntity monitor = mapper.lockMonitor(snapshot.ownerId());
-        if (monitor == null || monitor.generation() != state.generation() || !monitor.includes(snapshot.id())) return null;
+        if (monitor == null || monitor.generation() != state.generation()) return null;
         MailboxAccountEntity account = mapper.lockAccount(snapshot.ownerId(), snapshot.id());
-        return available(account, source) && account.revision() == snapshot.revision() ? account : null;
+        return available(account, source) && monitor.includes(account) && account.revision() == snapshot.revision() ? account : null;
     }
 
     private static boolean announces(MailboxAccountEntity account, MailboxMonitorEntity monitor, MailImapGateway.Incoming incoming) {
         // Initial history and normal mail share the same cursor. IMAP internal dates are precise to one second.
-        return monitor.listening() && monitor.focusedAccountId() == null
+        return monitor.listening()
                 && !incoming.receivedAt().isBefore(account.createdAt().truncatedTo(ChronoUnit.SECONDS).toInstant(ZoneOffset.UTC));
     }
 

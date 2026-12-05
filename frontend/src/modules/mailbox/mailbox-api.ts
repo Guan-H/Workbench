@@ -44,10 +44,14 @@ export interface MailDetail {
 export interface MailboxStatus {
   listening: boolean
   focusedAccountId: string | null
+  selectedOnly: boolean
+  selectedAccountIds: string[]
   credentialStorageReady: boolean
   accounts: MailboxAccount[]
   latestCode: MailSummary | null
   latestUnfilteredCode: MailSummary | null
+  latestMessage: MailSummary | null
+  latestArrival: MailSummary | null
   folders: { path: string; source: FolderSource; error: string | null }[]
   newArrivals: { accountId: string; messageId: string }[]
 }
@@ -102,8 +106,11 @@ export const mailboxApi = {
   markArrivalSeen: (id: string, messageId: string) => apiResponse(`${accountPath(id)}/seen-arrival`, {
     method: 'PUT', body: JSON.stringify({ messageId }),
   }),
-  monitor: (listening: boolean, accountId: string | null) =>
-    apiResponse('/mailbox/monitor', { method: 'PUT', body: JSON.stringify({ listening, accountId }) }),
+  monitor: (listening: boolean, resumeScope = false) =>
+    apiResponse('/mailbox/monitor', { method: 'PUT', body: JSON.stringify({ listening, resumeScope }) }),
+  accountMonitor: (id: string, listening: boolean) => apiResponse(`${accountPath(id)}/monitor`, {
+    method: 'PUT', body: JSON.stringify({ listening }),
+  }),
   refresh: () => apiResponse('/mailbox/refresh', { method: 'POST' }),
 }
 

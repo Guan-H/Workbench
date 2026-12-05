@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Alert as AAlert, Button as AButton, Dropdown as ADropdown, Input as AInput, Menu as AMenu, MenuItem as AMenuItem, Switch as ASwitch, Tag as ATag } from 'ant-design-vue'
-import { ChevronRight, Copy, Inbox, Mail, MoreHorizontal, Pause, Play, Plus, RefreshCw, Search, Volume2 } from 'lucide-vue-next'
+import { Bell, ChevronRight, Copy, Inbox, List, Mail, MailOpen, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, Search, UsersRound, Volume2 } from 'lucide-vue-next'
 import AppMessage, { type Notice } from '../../shared/AppMessage.vue'
 import AppPagination from '../../shared/AppPagination.vue'
 import ConfirmDialog from '../../shared/ConfirmDialog.vue'
@@ -9,6 +9,7 @@ import ContentLoading from '../../shared/ContentLoading.vue'
 import MailboxAccountDialog from './MailboxAccountDialog.vue'
 import MailboxBatchAccountDialog from './MailboxBatchAccountDialog.vue'
 import MailboxMessageDialog from './MailboxMessageDialog.vue'
+import MailboxProviderIcon from './MailboxProviderIcon.vue'
 import { mailboxApi, mailboxError, mailFolderLabel, providers, type MailboxAccount, type MailboxStatus, type MailHistory, type MailProvider, type MailSummary } from './mailbox-api'
 
 const errors: Record<string, string> = {
@@ -26,11 +27,14 @@ const format = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
 })
 const formatTime = (value: string) => format.format(new Date(value))
+const compactFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+const compactTime = (value: string) => compactFormat.format(new Date(value))
 const status = ref<MailboxStatus>()
 const history = ref<MailHistory>()
 const historyScroller = ref<HTMLElement>()
 const accountsPane = ref<HTMLElement>()
 const accountsList = ref<HTMLElement>()
+const latestMessageButton = ref<HTMLButtonElement>()
 const accountQuery = ref('')
 const accountProvider = ref<MailProvider | ''>('')
 const accountPage = ref(1)
@@ -59,6 +63,7 @@ let notificationTimer: number | undefined
 let interval: number | undefined
 let request: AbortController | undefined
 let newestCodeId: string | undefined
+let messageTrigger: HTMLElement | undefined
 let live = true
 
 const addresses = computed(() => Array.from(new Set([
@@ -68,24 +73,29 @@ const addresses = computed(() => Array.from(new Set([
 ])))
 const total = computed(() => history.value?.total ?? 0)
 const pages = computed(() => Math.max(1, Math.ceil(total.value / (history.value?.pageSize ?? 10))))
-const latest = computed(() => loadedAccountId.value === selectedAccountId.value && loadedRecipient.value === recipient.value
-  ? status.value?.latestCode : undefined)
+const selectionLoaded = computed(() => loadedAccountId.value === selectedAccountId.value && loadedRecipient.value === recipient.value)
+const latest = computed(() => selectionLoaded.value ? status.value?.latestCode : undefined)
+const recentMessage = computed(() => selectionLoaded.value ? status.value?.latestMessage : undefined)
 const selectedAccount = computed(() => status.value?.accounts.find(account => account.id === selectedAccountId.value))
 const selectedFolder = computed(() => status.value?.folders?.find(folder => folder.path === historyFolder.value))
-const focusedAccount = computed(() => status.value?.accounts.find(account => account.id === status.value?.focusedAccountId))
+const selectedMonitorIds = computed(() => new Set(status.value?.selectedAccountIds ?? []))
 const enabledAccounts = computed(() => status.value?.accounts.filter(account => account.enabled).length ?? 0)
+const refreshableAccounts = computed(() => status.value?.accounts.filter(account => account.enabled && inMonitorScope(account)).length ?? 0)
 const newArrivals = computed(() => new Map((status.value?.newArrivals ?? []).map((arrival, index) => [
   arrival.accountId, { messageId: arrival.messageId, index },
 ])))
+const arrivalMessageIds = computed(() => new Set((status.value?.newArrivals ?? []).map(arrival => arrival.messageId)))
 const matchingAccounts = computed(() => {
   const selectedProvider = accountProvider.value
   const query = accountQuery.value.trim().toLowerCase()
   const arrivals = newArrivals.value
+  const rank = (account: MailboxAccount) => arrivals.get(account.id)?.index
+    ?? (arrivals.size + Number(accountState(account).color !== 'success'))
   return (status.value?.accounts ?? []).filter(account => {
     if (selectedProvider && account.provider !== selectedProvider) return false
     return !query || [account.email, ...account.aliases, providers[account.provider].label]
       .some(value => value.toLowerCase().includes(query))
-  }).sort((left, right) => (arrivals.get(left.id)?.index ?? arrivals.size) - (arrivals.get(right.id)?.index ?? arrivals.size))
+  }).sort((left, right) => rank(left) - rank(right))
 })
 const newestVisibleArrival = computed(() => newArrivals.value.get(matchingAccounts.value[0]?.id ?? '')?.messageId)
 const accountPages = computed(() => Math.max(1, Math.ceil(matchingAccounts.value.length / accountPageSize.value)))
@@ -105,16 +115,18 @@ watch(newestVisibleArrival, (next, previous) => {
 const monitoring = computed(() => status.value?.accounts.some(listensTo) ?? false)
 const monitorLabel = computed(() => {
   if (!status.value) return loadError.value ? '状态不可用' : '正在读取状态'
-  if (monitoring.value) return focusedAccount.value ? '单邮箱监听中' : '监听中'
+  if (monitoring.value) return status.value.selectedOnly ? `${refreshableAccounts.value} 个邮箱监听中` : '监听中'
   if (!status.value.accounts.length) return '等待添加账号'
-  if (focusedAccount.value) return accountState(focusedAccount.value).label
   if (!enabledAccounts.value) return '账号已暂停'
   return '监听已停止'
 })
 
+function inMonitorScope(account: MailboxAccount) {
+  return !status.value?.selectedOnly || selectedMonitorIds.value.has(account.id)
+}
+
 function listensTo(account: MailboxAccount) {
-  return !!status.value?.listening && status.value.credentialStorageReady && account.enabled
-    && (!status.value.focusedAccountId || status.value.focusedAccountId === account.id)
+  return !!status.value?.listening && status.value.credentialStorageReady && account.enabled && inMonitorScope(account)
 }
 
 function accountState(account: MailboxAccount) {
@@ -122,7 +134,7 @@ function accountState(account: MailboxAccount) {
   if (!account.enabled && account.backfillState === 'failed') return { label: '补收失败 · 监听已停止', color: 'error' }
   if (!account.enabled) return { label: '账号已暂停' }
   if (!status.value?.listening) return { label: '监听已停止' }
-  if (status.value.focusedAccountId && status.value.focusedAccountId !== account.id) return { label: '未监听' }
+  if (!inMonitorScope(account)) return { label: '未监听' }
   if (!status.value.credentialStorageReady) return { label: '凭据不可用', color: 'error' }
   if (account.connectionError) return { label: '连接异常', color: 'error' }
   return { label: '监听中', color: 'success' }
@@ -143,14 +155,22 @@ async function load(replace = false) {
       mailboxApi.history(accountId, address, folder, page.value, current.signal),
     ])
     if (current.signal.aborted) return
-    const scopeChanged = status.value?.focusedAccountId !== nextStatus.focusedAccountId
+    const previousSelection = status.value?.selectedAccountIds ?? []
+    const nextSelection = nextStatus.selectedAccountIds ?? []
+    const scopeChanged = status.value?.selectedOnly !== nextStatus.selectedOnly || previousSelection.join(',') !== nextSelection.join(',')
+    const selectedListeningStarted = nextStatus.listening && nextStatus.selectedOnly
+      && (!status.value?.listening || nextSelection.some(id => !previousSelection.includes(id)))
     status.value = nextStatus
+    if (selectedListeningStarted) {
+      accountPage.value = 1
+      if (accountsList.value) accountsList.value.scrollTop = 0
+    }
     loadError.value = ''
     const found = nextStatus.latestUnfilteredCode?.id ?? ''
     if (!scopeChanged && newestCodeId !== undefined && newestCodeId !== found && found && sound.value) playTone()
     newestCodeId = found
-    if (nextStatus.focusedAccountId && scopeChanged) {
-      setSelection(nextStatus.focusedAccountId)
+    if (!accountId && scopeChanged && nextSelection.length === 1) {
+      setSelection(nextSelection[0]!)
     } else if (accountId && !selectedAccount.value) {
       setSelection('')
     }
@@ -221,16 +241,34 @@ function setSelection(accountId: string, address = '') {
   }
 }
 
-async function viewAccount(accountId: string) {
+function viewAccount(accountId: string) {
   setSelection(accountId)
   const arrival = newArrivals.value.get(accountId)
-  if (!arrival) return
+  if (arrival) void acknowledgeArrival(accountId, arrival.messageId)
+}
+
+async function acknowledgeArrival(accountId: string, messageId: string) {
   try {
-    await mailboxApi.markArrivalSeen(accountId, arrival.messageId)
+    await mailboxApi.markArrivalSeen(accountId, messageId)
     await load(true)
   } catch (cause) {
     notify(mailboxError(cause), 'error')
   }
+}
+
+function openMail(item: MailSummary) {
+  messageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
+  message.value = item
+  const arrival = status.value?.newArrivals.find(entry => entry.messageId === item.id)
+  if (arrival) void acknowledgeArrival(arrival.accountId, item.id)
+}
+
+async function closeMail() {
+  message.value = undefined
+  await nextTick()
+  const target = messageTrigger?.isConnected ? messageTrigger : latestMessageButton.value
+  target?.focus({ preventScroll: true })
+  messageTrigger = undefined
 }
 
 function changeHistoryFolder() {
@@ -249,14 +287,33 @@ function notify(text: string, kind: Notice['kind'] = 'success') {
   if (kind !== 'error') notificationTimer = window.setTimeout(() => { notice.value = undefined }, 2000)
 }
 
-async function changeMonitor(listening: boolean, account: MailboxAccount | null = focusedAccount.value ?? null) {
+async function changeMonitor(listening: boolean, resumeScope = false) {
   if (monitorBusy.value) return
   monitorBusy.value = true
   try {
-    await mailboxApi.monitor(listening, account?.id ?? null)
-    if (listening) setSelection(account?.id ?? '')
+    await mailboxApi.monitor(listening, resumeScope)
+    if (listening && !resumeScope) setSelection('')
     await load(true)
-    notify(listening ? (account ? '已开始单独监听此邮箱' : '已开始监听全部已启用账号') : '已停止监听')
+    notify(listening ? (resumeScope ? '已继续监听所选邮箱' : '已开始监听全部已启用账号') : '已停止全部监听')
+  } catch (cause) {
+    notify(mailboxError(cause), 'error')
+  } finally {
+    monitorBusy.value = false
+  }
+}
+
+async function changeAccountMonitor(account: MailboxAccount, listening: boolean) {
+  if (monitorBusy.value || accountBusy.value) return
+  monitorBusy.value = true
+  try {
+    await mailboxApi.accountMonitor(account.id, listening)
+    await load(true)
+    if (listening) {
+      setSelection(account.id)
+      accountPage.value = 1
+      if (accountsList.value) accountsList.value.scrollTop = 0
+    }
+    notify(listening ? '已开始监听此邮箱' : '已停止监听此邮箱')
   } catch (cause) {
     notify(mailboxError(cause), 'error')
   } finally {
@@ -360,21 +417,19 @@ function playTone() {
         <span class="mail-heading-icon"><Inbox :size="22" /></span>
         <div>
           <h1>邮箱控制台</h1>
-          <p class="mail-presence" :class="{ 'is-active': monitoring }" role="status">
-            <span aria-hidden="true"></span>{{ monitorLabel }}<small v-if="monitoring">每 3 秒检查</small>
-          </p>
+          <p class="mail-presence" :class="{ 'is-active': monitoring }" role="status"><span aria-hidden="true"></span>{{ monitorLabel }}</p>
         </div>
       </div>
       <div class="mail-actions">
         <div class="mail-sound"><Volume2 :size="16" /><span>提示音</span><ASwitch size="small" :checked="sound" aria-label="验证码提示音" @change="checked => toggleSound(checked === true)" /></div>
         <AButton class="mail-mobile-accounts" @click="showAccounts">邮箱账号</AButton>
-        <AButton :loading="manualRefreshing" :disabled="!(focusedAccount ? focusedAccount.enabled : enabledAccounts)" @click="refreshNow"><RefreshCw :size="15" />立即刷新</AButton>
-        <AButton v-if="focusedAccount" :disabled="monitorBusy" @click="changeMonitor(true, null)">恢复全部监听</AButton>
+        <AButton :loading="manualRefreshing" :disabled="!refreshableAccounts" @click="refreshNow"><RefreshCw :size="15" />立即刷新</AButton>
+        <AButton v-if="status?.selectedOnly" :disabled="monitorBusy || !enabledAccounts" @click="changeMonitor(true)">恢复全部监听</AButton>
         <AButton :type="status?.listening ? 'default' : 'primary'"
-          :disabled="!status?.listening && (!status?.accounts.length || focusedAccount?.backfillState === 'running')"
-          :loading="monitorBusy" @click="changeMonitor(!status?.listening)">
+          :disabled="!status?.listening && !refreshableAccounts"
+          :loading="monitorBusy" @click="changeMonitor(!status?.listening, !!status?.selectedOnly)">
           <Pause v-if="status?.listening" :size="15" /><Play v-else :size="15" />
-          {{ status?.listening ? '停止监听' : focusedAccount ? '继续单邮箱监听' : '开始监听' }}
+          {{ status?.listening ? '停止全部监听' : status?.selectedOnly ? '继续所选监听' : '开始全部监听' }}
         </AButton>
       </div>
     </header>
@@ -382,6 +437,12 @@ function playTone() {
     <AAlert v-if="loadError" type="error" :message="loadError" show-icon />
     <AAlert v-if="status && !status.credentialStorageReady" type="warning" show-icon
       message="邮箱凭据加密尚未配置，请在工作台后端配置后添加账号。" />
+
+    <div v-if="status?.latestArrival" class="mail-arrival" aria-label="新邮件提醒">
+      <Bell :size="18" aria-hidden="true" />
+      <span role="status">{{ newArrivals.size }} 个邮箱有新邮件</span>
+      <AButton type="primary" size="small" @click="openMail(status.latestArrival)">查看新邮件<ChevronRight :size="15" aria-hidden="true" /></AButton>
+    </div>
 
     <div class="mailbox-grid">
       <section class="mail-card mail-code" aria-labelledby="mail-latest-heading">
@@ -401,7 +462,7 @@ function playTone() {
           </div>
           <div class="mail-code-actions">
             <AButton type="primary" class="mail-code-copy" @click="copy(latest.code, '验证码')"><Copy :size="17" />复制验证码</AButton>
-            <AButton type="text" class="mail-code-detail" @click="message = latest">查看邮件<ChevronRight :size="15" /></AButton>
+            <AButton type="text" class="mail-code-detail" @click="openMail(latest)">查看邮件<ChevronRight :size="15" /></AButton>
           </div>
         </div>
         <div v-else class="mail-code-wait">
@@ -410,9 +471,32 @@ function playTone() {
         </div>
       </section>
 
+      <section class="mail-card mail-recent" aria-labelledby="mail-recent-heading" :aria-busy="pending && !recentMessage">
+        <header class="mail-recent-head">
+          <h2 id="mail-recent-heading">最新邮件</h2>
+          <span v-if="recentMessage" class="mail-recent-folder" :class="{ 'is-spam': recentMessage.sourceFolder === 'spam' }" :title="recentMessage.remoteFolder">
+            {{ mailFolderLabel(recentMessage.sourceFolder, recentMessage.remoteFolder) }}
+          </span>
+        </header>
+        <button v-if="recentMessage" ref="latestMessageButton" type="button" class="mail-recent-open"
+          :class="{ 'has-new': arrivalMessageIds.has(recentMessage.id) }" @click="openMail(recentMessage)">
+          <span class="mail-recent-icon"><MailOpen :size="19" aria-hidden="true" /></span>
+          <span class="mail-recent-content">
+            <span class="mail-recent-subject">
+              <strong :title="recentMessage.subject">{{ recentMessage.subject || '无主题' }}</strong>
+              <span v-if="arrivalMessageIds.has(recentMessage.id)" class="mail-account-new" aria-label="新邮件">New</span>
+            </span>
+            <span class="mail-recent-sender" :title="recentMessage.sender">{{ recentMessage.sender || '未知发件人' }}</span>
+          </span>
+          <time :datetime="recentMessage.receivedAt" :title="formatTime(recentMessage.receivedAt)">{{ compactTime(recentMessage.receivedAt) }}</time>
+          <ChevronRight :size="17" aria-hidden="true" />
+        </button>
+        <p v-else class="mail-recent-empty">{{ pending ? '正在读取邮件' : '暂无邮件' }}</p>
+      </section>
+
       <section class="mail-card mail-history" aria-labelledby="mail-history-heading">
         <header class="mail-card-head">
-          <div><h2 id="mail-history-heading">收件记录</h2><p>{{ total }} 封{{ selectedAccount || recipient ? '符合筛选' : '已收取' }}的邮件</p></div>
+          <div><h2 id="mail-history-heading"><List :size="16" aria-hidden="true" />收件记录</h2><p>{{ total }} 封{{ selectedAccount || recipient ? '符合筛选' : '已收取' }}的邮件</p></div>
           <form class="mail-filter" aria-label="按收件地址筛选" @submit.prevent="applyRecipient">
             <AInput v-model:value="filterInput" list="mail-recipient-options" :maxlength="254" inputmode="email"
               aria-label="收件地址" :placeholder="selectedAccount ? '该邮箱的全部收件地址' : '全部收件地址'" />
@@ -423,12 +507,12 @@ function playTone() {
         </header>
         <section v-if="selectedAccount" class="mail-selected-account" aria-label="当前邮箱">
           <div class="mail-selected-title">
+            <MailboxProviderIcon :provider="selectedAccount.provider" />
             <strong>{{ selectedAccount.email }}</strong>
             <ATag :color="accountState(selectedAccount).color" role="status">{{ accountState(selectedAccount).label }}</ATag>
           </div>
           <div class="mail-selected-meta">
             <span>{{ providers[selectedAccount.provider].label }}</span>
-            <span v-if="focusedAccount?.id === selectedAccount.id">单邮箱监听</span>
             <span v-if="selectedAccount.syncAllFolders">同步全部文件夹</span>
             <time v-if="selectedAccount.lastCheckedAt" :datetime="selectedAccount.lastCheckedAt">最后检查 {{ formatTime(selectedAccount.lastCheckedAt) }}</time>
           </div>
@@ -458,14 +542,14 @@ function playTone() {
           </div>
           <ul v-else class="mail-list">
             <li v-for="item in history.items" :key="item.id" class="mail-list-item">
-              <button type="button" class="mail-row" @click="message = item">
+              <button type="button" class="mail-row" @click="openMail(item)">
                 <span class="mail-row-mark"><Mail :size="16" /></span>
                 <span class="mail-row-content">
-                  <strong>{{ item.subject || '无主题' }}</strong>
-                  <span>{{ item.sender || '未知发件人' }} · 收件 {{ item.recipient }}</span>
+                  <span class="mail-row-subject"><strong>{{ item.subject || '无主题' }}</strong><span v-if="arrivalMessageIds.has(item.id)" class="mail-account-new" aria-label="新邮件">New</span></span>
+                  <span class="mail-row-sender" :title="`${item.sender} · ${item.recipient}`">{{ item.sender || '未知发件人' }}<template v-if="!recipient"> · {{ item.recipient }}</template></span>
                 </span>
                 <span class="mail-row-meta">
-                  <time :datetime="item.receivedAt">{{ formatTime(item.receivedAt) }}</time>
+                  <time :datetime="item.receivedAt" :title="formatTime(item.receivedAt)">{{ compactTime(item.receivedAt) }}</time>
                   <ATag class="mail-row-folder" :title="item.remoteFolder" :color="item.sourceFolder === 'spam' ? 'orange' : undefined">
                     {{ mailFolderLabel(item.sourceFolder, item.remoteFolder) }}
                   </ATag>
@@ -486,7 +570,7 @@ function playTone() {
 
       <aside ref="accountsPane" class="mail-card mail-accounts" tabindex="-1" aria-labelledby="mail-accounts-heading">
           <header class="mail-card-head">
-            <div><h2 id="mail-accounts-heading">邮箱账号</h2><p>{{ enabledAccounts }} 个已启用</p></div>
+            <div><h2 id="mail-accounts-heading"><UsersRound :size="16" aria-hidden="true" />邮箱账号</h2><p>{{ enabledAccounts }} 个已启用</p></div>
             <div class="mail-account-buttons">
               <AButton :disabled="!status?.credentialStorageReady" @click="accountDialog = {}"><Plus :size="15" />添加账号</AButton>
               <AButton :disabled="!status?.credentialStorageReady" @click="batchAccountDialog = true">批量导入</AButton>
@@ -514,8 +598,9 @@ function playTone() {
           <div v-else-if="!matchingAccounts.length" class="mail-empty">没有符合筛选条件的邮箱账号。</div>
           <ul v-else ref="accountsList" class="mail-account-list">
             <li v-for="account in visibleAccounts" :key="account.id" class="mail-account"
-              :class="{ 'is-selected': selectedAccountId === account.id }" @click="viewAccount(account.id)">
+              :class="{ 'is-selected': selectedAccountId === account.id, 'has-new': newArrivals.has(account.id) }" @click="viewAccount(account.id)">
               <div class="mail-account-title">
+                <MailboxProviderIcon :provider="account.provider" />
                 <button class="mail-account-address" type="button" :aria-pressed="selectedAccountId === account.id"
                   :title="`查看 ${account.email} 的收件记录`" @click.stop="viewAccount(account.id)">
                   {{ account.email }}
@@ -523,6 +608,9 @@ function playTone() {
                 <span v-if="newArrivals.has(account.id)" class="mail-account-new" title="有新邮件">New</span>
                 <AButton type="text" class="icon-button" :aria-label="`复制邮箱地址 ${account.email}`" title="复制邮箱地址"
                   @click.stop="copy(account.email, '邮箱地址')"><Copy :size="15" aria-hidden="true" /></AButton>
+                <AButton v-if="!listensTo(account)" type="text" class="icon-button"
+                  :disabled="monitorBusy || !!accountBusy || !status.credentialStorageReady || account.backfillState === 'running'"
+                  :aria-label="`开始监听 ${account.email}`" title="开始监听此邮箱" @click.stop="changeAccountMonitor(account, true)"><Radio :size="16" aria-hidden="true" /></AButton>
                 <ADropdown :trigger="['click']">
                   <AButton type="text" class="icon-button" :aria-label="`管理 ${account.email}`" :disabled="!!accountBusy" @click.stop>
                     <MoreHorizontal :size="18" />
@@ -543,25 +631,19 @@ function playTone() {
               <div class="mail-account-meta">
                 <span>{{ providers[account.provider].label }}</span>
                 <ATag :color="accountState(account).color">{{ accountState(account).label }}</ATag>
-                <time v-if="!account.connectionError && account.lastCheckedAt" :datetime="account.lastCheckedAt">最后检查 {{ formatTime(account.lastCheckedAt) }}</time>
+                <AButton v-if="listensTo(account)" type="text" size="small" class="mail-account-stop"
+                  :disabled="monitorBusy || !!accountBusy" :aria-label="`停止监听 ${account.email}`"
+                  @click.stop="changeAccountMonitor(account, false)"><Pause :size="13" aria-hidden="true" />停止监听</AButton>
               </div>
               <p v-if="listensTo(account) && account.connectionError" class="mail-account-error" role="status">{{ errors[account.connectionError] ?? '收件暂时失败。' }}</p>
               <p v-if="listensTo(account) && account.watchSpam && account.spamError" class="mail-account-error">
                 垃圾邮件 · {{ errors[account.spamError] ?? '暂时无法收取。' }}
               </p>
-              <p v-else-if="account.watchSpam && listensTo(account)">
-                {{ account.spamReady ? '同时监听垃圾邮件' : '正在检查垃圾邮件文件夹' }}
-              </p>
-              <div class="mail-account-actions">
-                <details v-if="account.aliases.length" class="mail-aliases">
-                  <summary @click.stop>{{ account.aliases.length }} 个收件别名</summary>
-                  <button v-for="alias in account.aliases" :key="alias" type="button"
-                    :aria-pressed="selectedAccountId === account.id && recipient === alias" @click.stop="setSelection(account.id, alias)">{{ alias }}</button>
-                </details>
-                <span v-if="focusedAccount?.id === account.id && listensTo(account)" class="mail-focused-label">单邮箱监听</span>
-                <AButton v-else type="link" size="small" :disabled="monitorBusy || !status.credentialStorageReady || account.backfillState === 'running'"
-                  :aria-label="`仅监听 ${account.email}`" @click.stop="changeMonitor(true, account)">仅监听此邮箱</AButton>
-              </div>
+              <details v-if="account.aliases.length" class="mail-aliases">
+                <summary @click.stop>{{ account.aliases.length }} 个收件别名</summary>
+                <button v-for="alias in account.aliases" :key="alias" type="button"
+                  :aria-pressed="selectedAccountId === account.id && recipient === alias" @click.stop="setSelection(account.id, alias)">{{ alias }}</button>
+              </details>
             </li>
           </ul>
           <nav v-if="accountPages > 1" class="mail-accounts-footer" aria-label="邮箱账号分页">
@@ -574,7 +656,7 @@ function playTone() {
     <MailboxBatchAccountDialog v-if="batchAccountDialog" :accounts="status?.accounts ?? []"
       @close="batchAccountDialog = false" @finished="load(true)" />
     <MailboxMessageDialog v-if="message" :key="message.id" :message="message" :format-time="formatTime"
-      @close="message = undefined" @copy="copy" />
+      @close="closeMail" @copy="copy" />
     <ConfirmDialog v-if="deleting" title="移除邮箱账号" confirm-label="移除"
       :message="`移除 ${deleting.email} 后将停止接收这个账号的新邮件，已收历史会保留。`" @answer="confirmRemove" />
   </section>
@@ -582,6 +664,18 @@ function playTone() {
 
 <style scoped>
 .mailbox-view {
+  --mail-ink: #182337;
+  --mail-muted: #536179;
+  --mail-border: #dbe3ef;
+  --mail-blue: #0061c9;
+  --mail-blue-hover: #004fa7;
+  --mail-blue-tint: #eaf3ff;
+  --mail-violet: #6340a1;
+  --mail-violet-tint: #f3edff;
+  --mail-green: #146747;
+  --mail-green-tint: #e3f7ed;
+  --mail-amber: #864916;
+  --mail-amber-tint: #fff1de;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -590,6 +684,8 @@ function playTone() {
   min-height: 0;
   overflow: auto;
   padding: 16px 22px 22px;
+  color: var(--mail-ink);
+  background: linear-gradient(145deg, #edf3ff 0%, #f9fbfe 43%, #f2eef9 100%);
 }
 
 .mailbox-heading,
@@ -602,7 +698,7 @@ function playTone() {
 }
 
 .mailbox-heading { flex-wrap: wrap; justify-content: space-between; }
-.mailbox-heading h1 { margin: 0; font-size: 23px; line-height: 1.25; }
+.mailbox-heading h1 { margin: 0; font-size: 23px; line-height: 1.25; letter-spacing: -.025em; }
 .mail-heading-icon, .mail-row-mark {
   display: grid;
   place-items: center;
@@ -610,32 +706,69 @@ function playTone() {
   width: 42px;
   height: 42px;
   border-radius: 11px;
-  color: var(--color-primary);
-  background: var(--color-accent-soft);
+  color: var(--mail-blue);
+  background: var(--mail-blue-tint);
+}
+.mail-heading-icon {
+  color: #fff;
+  background: linear-gradient(155deg, #287ee1, #0756c6);
+  box-shadow: 0 4px 10px rgb(0 82 185 / 20%);
 }
 
 .mail-presence {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 3px 0 0;
-  color: var(--color-text-muted);
+  width: fit-content;
+  margin: 4px 0 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #edf0f5;
+  color: var(--mail-muted);
   font-size: 12px;
 }
-.mail-presence > span { width: 7px; height: 7px; border-radius: 50%; background: #827d74; }
-.mail-presence.is-active > span { background: #348266; }
-.mail-presence.is-active { color: #28674f; }
-.mail-presence small { margin-inline-start: 3px; color: var(--color-text-muted); font-size: inherit; }
+.mail-presence > span { width: 7px; height: 7px; border-radius: 50%; background: #7a8799; }
+.mail-presence.is-active > span { background: #248a59; }
+.mail-presence.is-active { color: var(--mail-green); background: var(--mail-green-tint); }
 .mail-actions { flex-wrap: wrap; }
 .mail-actions > .ant-btn { min-height: 36px; }
-.mail-sound { color: var(--color-text-muted); white-space: nowrap; font-size: 13px; }
+.mail-sound { color: var(--mail-muted); white-space: nowrap; font-size: 13px; }
 .mail-mobile-accounts.ant-btn { display: none; }
+
+.mail-arrival {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  min-height: 45px;
+  padding: 6px 10px 6px 13px;
+  border: 1px solid #b3d3fd;
+  border-radius: 12px;
+  background: linear-gradient(105deg, #e1efff, #f1f5ff);
+  color: var(--mail-blue-hover);
+  font-weight: 650;
+}
+.mail-arrival > svg { flex-shrink: 0; }
+.mail-arrival .ant-btn { margin-inline-start: auto; min-height: 32px; }
+:is(.mail-actions, .mail-arrival, .mail-code-actions) > .ant-btn-primary:not(:disabled) {
+  border-color: var(--mail-blue);
+  background: var(--mail-blue);
+  color: white;
+}
+:is(.mail-actions, .mail-arrival, .mail-code-actions) > .ant-btn-primary:hover:not(:disabled) {
+  border-color: var(--mail-blue-hover);
+  background: var(--mail-blue-hover);
+  color: white;
+}
 
 .mailbox-grid {
   display: grid;
-  grid-template-areas: 'code accounts' 'history accounts';
+  grid-template-areas: 'code accounts' 'recent accounts' 'history accounts';
   grid-template-columns: minmax(0, 1fr) clamp(365px, 42%, 620px);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(18rem, 1fr);
   gap: 14px;
   flex: 1 0 0;
   min-height: 0;
@@ -644,36 +777,34 @@ function playTone() {
 .mail-card {
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--color-border);
-  border-radius: 14px;
-  background: var(--color-surface);
+  border: 1px solid var(--mail-border);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(33 54 96 / 5%);
 }
 .mail-card h2 { margin: 0; font-size: 16px; line-height: 1.4; }
-.mail-card p { margin: 4px 0 0; color: var(--color-text-muted); font-size: 13px; }
+.mail-card p { margin: 4px 0 0; color: var(--mail-muted); font-size: 13px; }
+.mailbox-view :focus-visible { outline-color: var(--mail-blue); }
 
 .mail-code {
-  --code-bg: #172d42;
-  --code-text: #f4f8ff;
-  --code-muted: #c0cfe1;
   grid-area: code;
   padding: clamp(16px, 2.5vw, 24px);
-  border-color: var(--code-bg);
-  background: var(--code-bg);
-  color: var(--code-text);
+  border-color: #cfddf6;
+  background: linear-gradient(123deg, #dbeaff, #ecf2ff 47%, #eee8ff);
+  color: #1b3370;
 }
 .mail-code-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .mail-code-head h2 { font-size: 17px; }
-.mail-code-head p, .mail-code p { color: var(--code-muted); overflow-wrap: anywhere; }
+.mail-code p { overflow-wrap: anywhere; }
 .mail-code-source {
   flex: 0 0 auto;
-  padding: 4px 9px;
-  border: 1px solid #6d8baa;
-  border-radius: 7px;
-  color: #e7f0fc;
-  background: #2e4863;
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--mail-blue-hover);
+  background: #fff;
   font-size: 12px;
 }
-.mail-code-source.is-spam { border-color: #a28255; background: #543d2c; color: #ffdfae; }
+.mail-code-source.is-spam, .mail-recent-folder.is-spam { background: var(--mail-amber-tint); color: var(--mail-amber); }
 .mail-code-content { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px 22px; }
 .mail-code-main { flex: 1; min-width: 0; }
 .mail-code-digits {
@@ -688,11 +819,12 @@ function playTone() {
   place-items: center;
   min-width: 0;
   padding: 5px 0 6px;
-  border: 1px solid #6f8cab;
-  border-radius: 9px;
-  background: #27445f;
-  color: var(--code-text);
-  font-family: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  border: 1px solid #fff;
+  border-radius: 12px;
+  background: rgb(255 255 255 / 82%);
+  color: #1b3370;
+  box-shadow: 0 2px 5px rgb(40 67 127 / 8%);
+  font-family: inherit;
   font-size: clamp(2.25rem, 4.5vw, 3.4rem);
   line-height: 1.16;
   font-weight: 700;
@@ -700,27 +832,66 @@ function playTone() {
 }
 .mail-code-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; }
 .mail-code-meta strong { overflow-wrap: anywhere; }
-.mail-code-meta time { color: var(--code-muted); }
+.mail-code-meta time { color: var(--mail-muted); }
 .mail-code-actions { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; }
 .mail-code-copy.ant-btn {
   min-height: 44px;
   padding-inline: 18px;
-  border-color: #e4efff;
-  background: #e4efff;
-  color: #172d42;
   font-weight: 650;
 }
-.mail-code-copy.ant-btn:hover { border-color: #fff; background: #fff; color: #10243a; }
-.mail-code-copy:focus-visible, .mail-code-detail:focus-visible { outline-color: #e4efff; }
-.mail-code-detail.ant-btn { min-height: 34px; color: var(--code-muted); }
-.mail-code-detail.ant-btn:hover { color: #fff; background: #304b67; }
-.mail-code-wait { display: flex; align-items: center; gap: 10px; min-height: 82px; color: var(--code-muted); }
+.mail-code-detail.ant-btn { min-height: 34px; color: var(--mail-blue-hover); }
+.mail-code-detail.ant-btn:hover { color: var(--mail-blue-hover); background: rgb(255 255 255 / 65%); }
+.mail-code-wait { display: flex; align-items: center; gap: 10px; min-height: 50px; color: var(--mail-blue-hover); }
 .mail-code-wait p { margin: 0; }
+
+.mail-recent { grid-area: recent; padding: 10px 13px; border-color: #d4eae1; background: linear-gradient(122deg, #ecf9f3, #fff 64%); }
+.mail-recent-head { display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: 10px; margin-block-end: 7px; }
+.mail-recent-folder {
+  max-width: 52%;
+  padding: 2px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--mail-green-tint);
+  color: var(--mail-green);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-recent-open {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 56px;
+  padding: 7px 10px;
+  border: 1px solid var(--mail-border);
+  border-radius: 9px;
+  color: var(--mail-ink);
+  background: #fff;
+  text-align: start;
+  font: inherit;
+  cursor: pointer;
+}
+.mail-recent-open.has-new { border-color: #a5c8ed; background: var(--mail-blue-tint); }
+.mail-recent-open:is(:hover, :focus-visible) { border-color: var(--mail-blue); background: #f2f7ff; }
+.mail-recent-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 9px; color: var(--mail-green); background: var(--mail-green-tint); }
+.mail-recent-content { display: grid; gap: 2px; min-width: 0; }
+.mail-recent-subject, .mail-row-subject { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mail-recent-subject strong { font-size: 14px; }
+.mail-recent-subject strong, .mail-recent-sender, .mail-row-subject strong, .mail-row-sender { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-recent-sender, .mail-recent-open time, .mail-recent-open > svg { color: var(--mail-muted); font-size: 12px; }
+.mail-recent-open time { white-space: nowrap; }
+.mail-recent p.mail-recent-empty { margin: 0; padding: 5px 0; }
 
 .mail-history, .mail-accounts { display: flex; flex-direction: column; }
 .mail-history { grid-area: history; }
 .mail-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 14px 15px; }
-.mail-selected-account { padding: 9px 11px; margin: 0 14px 9px; border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-accent-soft); }
+.mail-card-head h2 { display: flex; align-items: center; gap: 6px; }
+.mail-history .mail-card-head svg { color: var(--mail-blue); }
+.mail-accounts .mail-card-head { border-radius: 17px 17px 0 0; background: linear-gradient(135deg, var(--mail-violet-tint), #fff 75%); }
+.mail-accounts .mail-card-head h2 svg { color: var(--mail-violet); }
+.mail-selected-account { padding: 9px 11px; margin: 0 14px 9px; border: 1px solid #cfdef1; border-radius: 10px; background: #f3f7ff; }
 .mail-selected-title, .mail-selected-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; }
 .mail-selected-title strong { min-width: 0; overflow-wrap: anywhere; }
 .mail-selected-meta { margin-top: 4px; font-size: 12px; color: var(--color-text-muted); }
@@ -733,7 +904,7 @@ function playTone() {
 .mail-filter > input { width: 210px; min-width: 0; }
 .mail-list, .mail-account-list { margin: 0; padding: 0; list-style: none; }
 .mail-list-item { display: flex; align-items: center; gap: 8px; padding-inline-end: 12px; border-top: 1px solid var(--color-border); }
-.mail-list-item:hover { background: var(--color-accent-soft); }
+.mail-list-item:hover { background: #f4f8ff; }
 .mail-row {
   display: flex;
   align-items: center;
@@ -752,15 +923,16 @@ function playTone() {
 .mail-row-mark { width: 30px; height: 30px; border-radius: 7px; }
 .mail-row-content, .mail-row-meta { display: grid; gap: 3px; min-width: 0; }
 .mail-row-content { flex: 1; }
-.mail-row-content :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mail-row-content span, .mail-row-meta { color: var(--color-text-muted); font-size: 12px; }
+.mail-row-sender, .mail-row-meta { color: var(--color-text-muted); font-size: 12px; }
 .mail-row-meta { justify-items: end; text-align: right; }
 .mail-row-folder { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-row-meta :deep(.ant-tag), .mail-account-meta :deep(.ant-tag) { margin-inline-end: 0; }
+.mail-card :deep(.ant-tag-success) { border-color: transparent; background: var(--mail-green-tint); color: var(--mail-green); }
+.mail-card :deep(.ant-tag-orange) { border-color: transparent; background: var(--mail-amber-tint); color: var(--mail-amber); }
 .mail-history-code.ant-btn {
   min-height: 34px;
   padding-inline: 8px;
-  color: var(--color-primary);
+  color: var(--mail-blue);
   font-family: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
   font-weight: 650;
 }
@@ -803,19 +975,21 @@ function playTone() {
 }
 .mail-all-addresses svg:last-child { margin-inline-start: auto; }
 .mail-all-addresses:hover, .mail-all-addresses[aria-pressed='true'], .mail-aliases button:hover,
-.mail-aliases button[aria-pressed='true'] { background: var(--color-accent-soft); color: var(--color-primary); }
+.mail-aliases button[aria-pressed='true'] { background: var(--mail-violet-tint); color: var(--mail-violet); }
 .mail-account-list { flex: 1 1 0; padding: 0 10px 10px; }
-.mail-account { margin-bottom: 8px; padding: 9px; border: 1px solid var(--color-border); border-radius: 10px; cursor: pointer; }
-.mail-account:hover { border-color: var(--color-primary); }
-.mail-account.is-selected { border-color: var(--color-primary); background: var(--color-accent-soft); }
+.mail-account { margin-bottom: 8px; padding: 7px 9px 8px; border: 1px solid var(--mail-border); border-radius: 12px; cursor: pointer; }
+.mail-account.has-new { border-color: #b3d3fd; background: var(--mail-blue-tint); box-shadow: inset 3px 0 var(--mail-blue); }
+.mail-account:hover { border-color: #93b6e0; }
+.mail-account.is-selected { border-color: #9c81cc; background: var(--mail-violet-tint); }
 .mail-account-title { display: flex; align-items: center; gap: 5px; }
-.mail-account-title .icon-button { flex-shrink: 0; min-height: 34px; }
+.mail-account-title .icon-button { flex-shrink: 0; min-height: 34px; color: var(--color-text-muted); }
+.mail-account-title .icon-button:hover { color: var(--mail-blue); }
 .mail-account-new {
   flex: 0 0 auto;
   padding: 2px 6px;
-  border-radius: 5px;
-  color: var(--color-accent-warm);
-  background: var(--color-paper-tint);
+  border-radius: 999px;
+  color: #fff;
+  background: var(--mail-blue);
   font-size: 11px;
   font-weight: 700;
   line-height: 1.4;
@@ -830,13 +1004,12 @@ function playTone() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.mail-account-address:hover, .mail-account-address[aria-pressed='true'] { color: var(--color-primary); text-decoration: underline; }
+.mail-account-address:hover, .mail-account-address[aria-pressed='true'] { color: var(--mail-violet); }
 .mail-account-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 8px; color: var(--color-text-muted); font-size: 12px; }
 .mail-account p { overflow-wrap: anywhere; }
 .mail-account .mail-account-error, .mail-selected-account .mail-account-error { color: var(--color-danger); }
-.mail-account-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 4px 8px; margin-top: 3px; }
-.mail-account-actions :is(.ant-btn, .mail-focused-label) { margin-inline-start: auto; }
-.mail-focused-label { padding: 3px 8px; font-size: 12px; color: var(--color-primary); }
+.mail-account-stop.ant-btn { margin-inline-start: auto; color: var(--mail-muted); font-size: 12px; }
+.mail-account-stop.ant-btn:hover:not(:disabled) { background: var(--mail-amber-tint); color: var(--mail-amber); }
 .mail-aliases { color: var(--color-text-muted); font-size: 12px; }
 .mail-aliases summary { padding: 3px 0; cursor: pointer; }
 .mail-aliases button { display: block; width: 100%; padding: 5px 7px; overflow-wrap: anywhere; text-align: left; }
@@ -845,17 +1018,13 @@ function playTone() {
   .mailbox-view { padding: 14px 14px 18px; }
   .mailbox-grid {
     flex: 1 0 auto;
-    grid-template-areas: 'code' 'history' 'accounts';
+    grid-template-areas: 'code' 'recent' 'history' 'accounts';
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto auto;
+    grid-template-rows: auto auto auto auto;
   }
   .mail-mobile-accounts.ant-btn { display: inline-flex; }
   .mail-history-scroll { flex: 0 1 auto; max-height: 52dvh; }
   .mail-account-list { flex: 0 1 auto; max-height: 50dvh; }
-}
-
-@media (min-width: 1071px) and (max-height: 660px) {
-  .mailbox-grid { flex: 1 0 auto; grid-template-rows: auto minmax(18rem, 1fr); }
 }
 
 @media (max-width: 570px) {
@@ -867,6 +1036,10 @@ function playTone() {
   .mail-code-content { flex-direction: column; align-items: stretch; gap: 11px; }
   .mail-code-actions { flex-direction: row; align-items: center; }
   .mail-code-copy.ant-btn { flex: 1; }
+  .mail-recent-open { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; row-gap: 0; }
+  .mail-recent-icon { grid-row: span 2; }
+  .mail-recent-open time { grid-column: 2; grid-row: 2; }
+  .mail-recent-open > svg { grid-column: 3; grid-row: 1 / span 2; }
   .mail-row { flex-wrap: wrap; gap: 4px 7px; padding-inline-start: 9px; }
   .mail-row-meta { display: flex; flex-basis: 100%; align-items: center; flex-wrap: wrap; gap: 4px; padding-inline-start: 37px; }
   .mail-list-item { padding-inline-end: 8px; }

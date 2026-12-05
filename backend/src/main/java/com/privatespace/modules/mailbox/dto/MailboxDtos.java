@@ -39,7 +39,9 @@ public final class MailboxDtos {
 
     public record FolderResponse(String path, String source, String error) {}
 
-    public record MonitorRequest(@NotNull Boolean listening, @Size(max = 36) String accountId) {}
+    public record MonitorRequest(@NotNull Boolean listening, @Size(max = 36) String accountId, Boolean resumeScope) {}
+
+    public record AccountMonitorRequest(@NotNull Boolean listening) {}
 
     public record EnabledRequest(@NotNull Boolean enabled) {}
 
@@ -49,7 +51,8 @@ public final class MailboxDtos {
 
     public record StatusResponse(boolean listening, String focusedAccountId, boolean credentialStorageReady, List<AccountResponse> accounts,
                                  MessageResponse latestCode, MessageResponse latestUnfilteredCode, List<FolderResponse> folders,
-                                 List<NewArrival> newArrivals) {}
+                                 List<NewArrival> newArrivals, MessageResponse latestMessage, MessageResponse latestArrival,
+                                 boolean selectedOnly, List<String> selectedAccountIds) {}
 
     public record MessageResponse(String id, Instant receivedAt, String sender, String subject, String recipient,
                                   List<String> recipients, String code, String sourceFolder, String remoteFolder) {}
