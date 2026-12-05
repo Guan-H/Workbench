@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -165,7 +166,7 @@ final class MailboxPoller {
             var current = mapper.lockAccount(account.ownerId(), account.id());
             if (!currentBackfill(account, current) || !folder.equals(mapper.nextBackfillFolder(account.id()))) return;
             var position = new FolderPosition(folder.path(), folder.uidValidity(), batch.lastUid());
-            for (var incoming : batch.messages()) insert(current, folder.source(), position, incoming);
+            for (var incoming : batch.messages()) insert(current, folder.source(), position, incoming, false);
             mapper.advanceBackfill(current.id(), folder.path(), batch.lastUid());
             if (batch.lastUid() == folder.targetUid()) saveBackfillPosition(current, folder);
         });
@@ -314,7 +315,7 @@ final class MailboxPoller {
             transactions.executeWithoutResult(status -> {
                 var current = lockCurrent(MailFolder.OTHER, account, monitor);
                 if (current == null || !Objects.equals(before, mapper.folderCursor(current.id(), path))) return;
-                for (var message : batch.messages()) insert(current, MailFolder.OTHER, position, message);
+                for (var message : batch.messages()) insert(current, MailFolder.OTHER, position, message, announces(current, monitor, message));
                 mapper.markFolderRead(current.id(), path, validity, batch.lastUid());
             });
         } catch (ApiException error) {
@@ -346,7 +347,7 @@ final class MailboxPoller {
             MailboxAccountEntity account = lockCurrent(source, snapshot, state);
             if (account == null || !Objects.equals(position(account, source), position(snapshot, source))) return;
             if (cursor != null) {
-                for (MailImapGateway.Incoming incoming : batch) insert(account, source, cursor, incoming);
+                for (MailImapGateway.Incoming incoming : batch) insert(account, source, cursor, incoming, announces(account, state, incoming));
                 if (source == MailFolder.INBOX) {
                     mapper.markRead(account.ownerId(), account.id(), account.revision(), cursor.validity(), cursor.uid());
                 } else {
@@ -368,7 +369,14 @@ final class MailboxPoller {
         return available(account, source) && account.revision() == snapshot.revision() ? account : null;
     }
 
-    private void insert(MailboxAccountEntity account, MailFolder source, FolderPosition cursor, MailImapGateway.Incoming incoming) {
+    private static boolean announces(MailboxAccountEntity account, MailboxMonitorEntity monitor, MailImapGateway.Incoming incoming) {
+        // Initial history and normal mail share the same cursor. IMAP internal dates are precise to one second.
+        return monitor.listening() && monitor.focusedAccountId() == null
+                && !incoming.receivedAt().isBefore(account.createdAt().truncatedTo(ChronoUnit.SECONDS).toInstant(ZoneOffset.UTC));
+    }
+
+    private void insert(MailboxAccountEntity account, MailFolder source, FolderPosition cursor,
+                        MailImapGateway.Incoming incoming, boolean newArrival) {
         MailContent.Decoded content = incoming.content();
         Set<String> configured = new HashSet<>(account.aliases().lines().toList());
         configured.add(account.email());
@@ -377,7 +385,7 @@ final class MailboxPoller {
         mapper.insertMessage(account.ownerId(), account.id(), source.id(), cursor.path(), cursor.validity(), incoming.uid(),
                 LocalDateTime.ofInstant(incoming.receivedAt(), ZoneOffset.UTC), content.sender(), content.subject(),
                 recipient, String.join("\n", content.recipients()), content.code(), content.body(), incoming.raw(),
-                incoming.detailStatus(), String.join("\n", content.verificationLinks()));
+                incoming.detailStatus(), String.join("\n", content.verificationLinks()), newArrival);
         long id = mapper.messageId(account.ownerId(), account.id(), cursor.path(), cursor.validity(), incoming.uid());
         for (String address : content.recipients()) mapper.insertRecipient(account.ownerId(), id, address);
     }

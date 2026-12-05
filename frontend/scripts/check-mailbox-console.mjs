@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createReadStream } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,7 +11,8 @@ const sitePort = Number(process.env.MAILBOX_TEST_SITE_PORT)
 const webPassword = process.env.MAILBOX_TEST_WEB_PASSWORD
 const credential = process.env.MAILBOX_TEST_IMAP_CREDENTIAL
 const verificationLink = process.env.MAILBOX_TEST_LINK
-assert.ok(apiPort > 0 && sitePort > 0 && webPassword && credential && verificationLink, 'Run from MailboxConsoleIT.')
+const arrivalTrigger = process.env.MAILBOX_TEST_ARRIVAL_TRIGGER
+assert.ok(apiPort > 0 && sitePort > 0 && webPassword && credential && verificationLink && arrivalTrigger, 'Run from MailboxConsoleIT.')
 
 const origin = `http://127.0.0.1:${sitePort}`
 const dist = resolve(fileURLToPath(new URL('../dist/', import.meta.url)))
@@ -378,6 +379,20 @@ try {
   await accountPagination.getByRole('button', { name: '下一页' }).click()
   await accountPagination.getByText('第 2 / 2 页').waitFor()
   assert.equal(await accounts.locator('.mail-account').count(), 1)
+  const lateEmail = 'paging-5@workbench.test'
+  const lateCard = accounts.locator('.mail-account').filter({ has: page.getByRole('button', { name: lateEmail, exact: true }) })
+  assert.equal(await accounts.locator('.mail-account-new').count(), 0)
+  await writeFile(arrivalTrigger, '')
+  await accountPagination.getByText('第 1 / 2 页').waitFor()
+  await lateCard.getByText('New', { exact: true }).waitFor()
+  assert.equal(await accounts.locator('.mail-account').first().locator('.mail-account-address').textContent(), lateEmail)
+  await page.reload()
+  await page.getByRole('button', { name: '邮箱控制台', exact: true }).click()
+  await lateCard.getByText('New', { exact: true }).waitFor()
+  await lateCard.locator('.mail-account-meta').click()
+  await history.getByText('实时到达的邮件', { exact: true }).waitFor()
+  await accounts.getByText('New', { exact: true }).waitFor({ state: 'hidden' })
+  await accounts.getByRole('button', { name: '全部收件地址' }).click()
   await page.setViewportSize({ width: 1180, height: 860 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
   assert.ok((await accounts.boundingBox()).width >= 365)
@@ -436,7 +451,7 @@ try {
   assert.equal(await accounts.getByText('补收完成 · 监听已停止', { exact: true }).count(), 0)
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-folders-desktop.png', screenshots)) })
   assert.deepEqual(errors, [])
-  console.log('PASS: mailbox layout, history import, responsive filters, clipboard, card selection and persisted focus controls.')
+  console.log('PASS: mailbox layout, history import, responsive filters, focus controls, new-mail pinning and acknowledgement.')
 } finally {
   await browser?.close()
   site.close()

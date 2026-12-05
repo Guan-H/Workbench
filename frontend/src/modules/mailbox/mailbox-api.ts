@@ -49,6 +49,7 @@ export interface MailboxStatus {
   latestCode: MailSummary | null
   latestUnfilteredCode: MailSummary | null
   folders: { path: string; source: FolderSource; error: string | null }[]
+  newArrivals: { accountId: string; messageId: string }[]
 }
 
 export interface MailHistory {
@@ -98,6 +99,9 @@ export const mailboxApi = {
     api<MailboxAccount>(accountPath(id), { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   remove: (id: string) => apiResponse(accountPath(id), { method: 'DELETE' }),
   backfill: (id: string) => apiResponse(`${accountPath(id)}/backfill`, { method: 'POST' }),
+  markArrivalSeen: (id: string, messageId: string) => apiResponse(`${accountPath(id)}/seen-arrival`, {
+    method: 'PUT', body: JSON.stringify({ messageId }),
+  }),
   monitor: (listening: boolean, accountId: string | null) =>
     apiResponse('/mailbox/monitor', { method: 'PUT', body: JSON.stringify({ listening, accountId }) }),
   refresh: () => apiResponse('/mailbox/refresh', { method: 'POST' }),

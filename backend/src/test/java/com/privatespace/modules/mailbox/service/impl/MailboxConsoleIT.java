@@ -160,10 +160,12 @@ class MailboxConsoleIT {
         first.setUser("batch-retry@workbench.test", "batch-retry@workbench.test", SECRET);
         first.setUser("batch-third@workbench.test", "batch-third@workbench.test", SECRET);
         first.setUser("batch-fourth@workbench.test", "batch-fourth@workbench.test", SECRET);
-        for (int i = 1; i <= 5; i++) {
+        for (int i = 1; i <= 4; i++) {
             String address = "paging-" + i + "@workbench.test";
             first.setUser(address, address, SECRET);
         }
+        String lateMailbox = "paging-5@workbench.test";
+        var lateArrival = first.setUser(lateMailbox, lateMailbox, SECRET);
         appendFolder("paging-1@workbench.test", "Sent", true,
                 message("recipient@workbench.test", "已发送文件夹测试邮件", "验证码 121212", false));
         for (int i = 1; i <= 23; i++) send(batch, BATCH_ACCOUNT, "已有的收件箱邮件 " + i, "历史测试内容", false);
@@ -189,6 +191,12 @@ class MailboxConsoleIT {
         send(alpha, ALIAS, "双语验证码", "订单号 555555，验证码是 123456。https://example.test/邮件/777777", false);
         send(beta, SECOND, "第二个独立账号", "Your verification code is 234567.", false);
         until(() -> total("") == 2);
+        var arrivals = require("GET", "/mailbox", null, 200).path("newArrivals");
+        assertThat(arrivals.valueStream().map(item -> item.path("accountId").asString()).toList()).containsExactlyInAnyOrder(alphaId, betaId);
+        String betaArrivalId = arrivals.valueStream().filter(item -> betaId.equals(item.path("accountId").asString()))
+                .findFirst().orElseThrow().path("messageId").asString();
+        require("PUT", "/mailbox/accounts/" + alphaId + "/seen-arrival", Map.of("messageId", betaArrivalId), 204);
+        assertThat(require("GET", "/mailbox", null, 200).path("newArrivals").size()).isEqualTo(2);
         assertThat(require("GET", "/mailbox?recipient=" + ALIAS, null, 200).path("latestCode").path("code").asString()).isEqualTo("123456");
         assertThat(total(ALIAS)).isEqualTo(1);
         assertThat(total(SECOND)).isEqualTo(1);
@@ -284,7 +292,7 @@ class MailboxConsoleIT {
         assertThat(spamDetail.path("sourceFolder").asString()).isEqualTo("spam");
 
         if ("1".equals(System.getenv("IT_MAILBOX_BROWSER"))) {
-            verifyBrowser();
+            verifyBrowser(lateArrival, lateMailbox);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_account WHERE email LIKE 'batch%@workbench.test'",
                     Integer.class)).isEqualTo(4);
             assertThat(total(BATCH_ACCOUNT)).isEqualTo(24);
@@ -330,6 +338,8 @@ class MailboxConsoleIT {
         until(() -> mailboxAccount(alphaId).path("backfillState").asString().equals("complete"));
         assertThat(mailboxAccount(alphaId).path("enabled").asBoolean()).isFalse();
         assertThat(require("GET", archive, null, 200).path("total").asInt()).isEqualTo(history.length);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_message WHERE mailbox_id = ? AND remote_folder = ? AND new_arrival",
+                Integer.class, alphaId, "Projects/Archive")).isZero();
         assertThat(require("GET", accountHistory, null, 200).path("total").asInt()).isEqualTo(previousTotal + history.length + 7);
         var status = require("GET", "/mailbox?accountId=" + alphaId, null, 200);
         assertThat(status.path("folders").valueStream().map(folder -> folder.path("path").asString()).toList())
@@ -411,20 +421,32 @@ class MailboxConsoleIT {
         System.out.println("PASS: focused scheduled and manual IMAPS, account-scoped history, resume all, and removal.");
     }
 
-    private void verifyBrowser() throws Exception {
+    private void verifyBrowser(GreenMailUser lateArrival, String lateMailbox) throws Exception {
         Path script = Path.of("..", "frontend", "scripts", "check-mailbox-console.mjs").toAbsolutePath();
         Path report = storage.resolve("mailbox-browser.log");
+        Path arrivalTrigger = storage.resolve("browser-mail-arrival");
         var browser = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).redirectOutput(report.toFile());
         browser.environment().putAll(Map.of("MAILBOX_TEST_API_PORT", Integer.toString(apiPort),
                 "MAILBOX_TEST_SITE_PORT", Integer.toString(webPort), "MAILBOX_TEST_WEB_PASSWORD", WEB_PASSWORD,
-                "MAILBOX_TEST_IMAP_CREDENTIAL", SECRET, "MAILBOX_TEST_LINK", LINK));
+                "MAILBOX_TEST_IMAP_CREDENTIAL", SECRET, "MAILBOX_TEST_LINK", LINK,
+                "MAILBOX_TEST_ARRIVAL_TRIGGER", arrivalTrigger.toString()));
         Process process = browser.start();
-        if (!process.waitFor(90, TimeUnit.SECONDS)) {
-            process.destroyForcibly();
-            throw new IllegalStateException("Mailbox browser check timed out");
+        boolean sent = false;
+        long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
+        try {
+            while (!process.waitFor(200, TimeUnit.MILLISECONDS)) {
+                if (!sent && Files.exists(arrivalTrigger)) {
+                    send(lateArrival, lateMailbox, "实时到达的邮件", "测试账号置顶和新邮件标记", false);
+                    sent = true;
+                }
+                if (System.nanoTime() >= deadline) throw new IllegalStateException("Mailbox browser check timed out");
+            }
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
         }
         String output = Files.readString(report);
         assertThat(process.exitValue()).as("Browser output: %s", output).isZero();
+        assertThat(sent).isTrue();
         System.out.print(output);
     }
 

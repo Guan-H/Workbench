@@ -63,8 +63,10 @@ public class MailboxServiceImpl implements MailboxService {
         var latest = message(mapper.latestCode(owner, accountId, filter), filter);
         var unfiltered = filter == null && Objects.equals(accountId, focusedAccountId) ? latest
                 : message(mapper.latestCode(owner, focusedAccountId, null), null);
-        return new StatusResponse(monitor != null && monitor.listening(), focusedAccountId, cipher.ready(),
-                accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected));
+        boolean listening = monitor != null && monitor.listening();
+        return new StatusResponse(listening, focusedAccountId, cipher.ready(),
+                accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected),
+                listening && focusedAccountId == null ? mapper.newArrivals(owner) : List.of());
     }
 
     @Override
@@ -89,7 +91,7 @@ public class MailboxServiceImpl implements MailboxService {
         var account = new MailboxAccountEntity(id, owner, provider.id(), email, aliases,
                 cipher.encrypt(owner, id, provider.id(), email, credential), true, 1, baseline.uidValidity(),
                 baseline.lastUid(), null, null, watchSpam, spam.path(), spam.validity(), spam.uid(), spam.error(),
-                syncAllFolders, includeHistory, null, null, null);
+                syncAllFolders, includeHistory, null, null, null, null);
         try {
             transactions.executeWithoutResult(status -> {
                 mapper.ensureMonitor(owner);
@@ -162,6 +164,12 @@ public class MailboxServiceImpl implements MailboxService {
         if (changed) poller.invalidate(id);
         if (enabled) poller.request(owner, false);
         return response(owned(owner, id));
+    }
+
+    @Override
+    public void markArrivalSeen(int owner, String id, long messageId) {
+        owned(owner, id);
+        mapper.markArrivalSeen(owner, id, messageId);
     }
 
     @Override

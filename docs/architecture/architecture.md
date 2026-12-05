@@ -1881,4 +1881,6 @@ V44 将 `POST /api/v1/mailbox/accounts/{id}/backfill` 改为一次性补收。�
 
 凭据按现有服务端 AES-256-GCM 方式加密，使用独立的 `PRIVATE_SPACE_MAIL_ENCRYPTION_KEY`。附加认证数据绑定账户 ID、邮箱账号 ID、服务商和地址。备份恢复时同时保留该独立密钥。邮件内容和原文由后端访问控制保护。大于 8 MiB 的邮件保存信封信息，正文和原文可在原邮箱查阅。
 
+V45 为正常入库邮件增加 `new_arrival`，并为各账号保存 `seen_arrival_id`。全局监听写入的新邮件按 IMAP 内部收件日期排除接入前的历史，专用补收任务写入时不生成提示，已有入库邮件不会因重试重复标记。全局监听状态接口返回按最新入库编号排序的 `newArrivals`，编号为字符串。`PUT /api/v1/mailbox/accounts/{id}/seen-arrival` 按当前展示的 `messageId` 单调推进该账号的确认位置，服务端校验工作台账户、邮箱和邮件关联。该位置仅用于工作台 UI，不更新 IMAP 已读标记。
+
 凭据处理接口仅返回状态和必要元数据。邮件详情接口保留纯文本 `body`、MIME 原文 `raw` 与筛选过的 SheerID 链接，从已保存的 MIME 字节即时生成可选 `bodyHtml`，优先展示 HTML 备选正文，并保留标题、段落、列表、引用和数据表格。服务端在 jsoup 白名单清理前，将声明为展示用途的表格以及缺少表头、标题和重复多列数据的布局网格按行展开，跳过空单元格。浏览器用现有 DOMPurify 再清理。外链、外部图片、表单和发件方 CSS 均不进入正文视图。没有可用 HTML 预览时使用纯文本，原文继续按文本展示。确认链接的 GET 请求由用户浏览器在新标签页发起。 [MIME 备选格式](https://www.rfc-editor.org/rfc/rfc2046) [jsoup 白名单](https://jsoup.org/apidocs/org/jsoup/safety/Safelist) [W3C 数据表格与布局表格](https://www.w3.org/WAI/tutorials/tables/tips/)

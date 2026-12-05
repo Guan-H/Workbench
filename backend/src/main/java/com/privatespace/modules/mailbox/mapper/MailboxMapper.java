@@ -1,5 +1,6 @@
 package com.privatespace.modules.mailbox.mapper;
 
+import com.privatespace.modules.mailbox.dto.MailboxDtos.NewArrival;
 import com.privatespace.modules.mailbox.entity.MailboxAccountEntity;
 import com.privatespace.modules.mailbox.entity.MailboxBackfillFolder;
 import com.privatespace.modules.mailbox.entity.MailboxFolderCursor;
@@ -20,7 +21,7 @@ public interface MailboxMapper {
     String ACCOUNT_FIELDS = "id, owner_id, provider, email, aliases, credential, enabled, revision,"
             + " uid_validity, last_uid, last_checked_at, connection_error,"
             + " watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error,"
-            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error";
+            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error, created_at";
     String MESSAGE_FIELDS = "m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder, m.remote_folder";
     String MESSAGE_FILTER = """
             <if test="accountId != null">AND m.mailbox_id = #{accountId}</if>
@@ -33,6 +34,23 @@ public interface MailboxMapper {
 
     @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE owner_id = #{owner} ORDER BY created_at, id")
     List<MailboxAccountEntity> accounts(int owner);
+
+    @Select("""
+            SELECT a.id AS account_id, CAST(MAX(m.id) AS CHAR) AS message_id
+            FROM mailbox_account a JOIN mailbox_message m
+              ON m.mailbox_id = a.id AND m.owner_id = a.owner_id AND m.new_arrival = TRUE AND m.id > a.seen_arrival_id
+            WHERE a.owner_id = #{owner}
+            GROUP BY a.id ORDER BY MAX(m.id) DESC
+            """)
+    List<NewArrival> newArrivals(int owner);
+
+    @Update("""
+            UPDATE mailbox_account a SET seen_arrival_id = #{messageId}
+            WHERE a.owner_id = #{owner} AND a.id = #{id} AND a.seen_arrival_id < #{messageId}
+              AND EXISTS (SELECT 1 FROM mailbox_message m WHERE m.id = #{messageId} AND m.owner_id = a.owner_id
+                          AND m.mailbox_id = a.id AND m.new_arrival = TRUE)
+            """)
+    void markArrivalSeen(int owner, String id, long messageId);
 
     @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE owner_id = #{owner} AND id = #{id}")
     MailboxAccountEntity account(int owner, String id);
@@ -188,14 +206,14 @@ public interface MailboxMapper {
 
     @Insert("""
             INSERT INTO mailbox_message (owner_id, mailbox_id, source_folder, remote_folder, uid_validity, mail_uid, received_at, sender, subject,
-                recipient, recipients, code, body, raw_message, detail_status, verification_links)
+                recipient, recipients, code, body, raw_message, detail_status, verification_links, new_arrival)
             VALUES (#{owner}, #{account}, #{source}, #{path}, #{validity}, #{uid}, #{receivedAt}, #{sender}, #{subject}, #{recipient},
-                    #{recipients}, #{code}, #{body}, #{raw}, #{detailStatus}, #{links})
+                    #{recipients}, #{code}, #{body}, #{raw}, #{detailStatus}, #{links}, #{newArrival})
             ON DUPLICATE KEY UPDATE id = id
             """)
     void insertMessage(int owner, String account, String source, String path, long validity, long uid, LocalDateTime receivedAt, String sender,
                        String subject, String recipient, String recipients, String code, String body,
-                       byte[] raw, String detailStatus, String links);
+                       byte[] raw, String detailStatus, String links, boolean newArrival);
 
     @Select("""
             SELECT id FROM mailbox_message

@@ -13,6 +13,7 @@ public interface MailboxService {
     AccountResponse edit(int owner, String id, UpdateRequest request);
     AccountResponse test(int owner, String id);
     AccountResponse setEnabled(int owner, String id, boolean enabled);
+    void markArrivalSeen(int owner, String id, long messageId);
     void remove(int owner, String id);
     void backfill(int owner, String id);
     void setListening(int owner, boolean listening, String accountId);

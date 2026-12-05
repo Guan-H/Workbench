@@ -2,6 +2,7 @@ package com.privatespace.modules.mailbox.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -42,8 +43,13 @@ public final class MailboxDtos {
 
     public record EnabledRequest(@NotNull Boolean enabled) {}
 
+    public record SeenArrivalRequest(@NotNull @Positive Long messageId) {}
+
+    public record NewArrival(String accountId, String messageId) {}
+
     public record StatusResponse(boolean listening, String focusedAccountId, boolean credentialStorageReady, List<AccountResponse> accounts,
-                                 MessageResponse latestCode, MessageResponse latestUnfilteredCode, List<FolderResponse> folders) {}
+                                 MessageResponse latestCode, MessageResponse latestUnfilteredCode, List<FolderResponse> folders,
+                                 List<NewArrival> newArrivals) {}
 
     public record MessageResponse(String id, Instant receivedAt, String sender, String subject, String recipient,
                                   List<String> recipients, String code, String sourceFolder, String remoteFolder) {}

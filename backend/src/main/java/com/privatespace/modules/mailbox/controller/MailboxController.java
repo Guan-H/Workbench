@@ -7,6 +7,7 @@ import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.EnabledRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.MonitorRequest;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.SeenArrivalRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.UpdateRequest;
 import com.privatespace.modules.mailbox.service.MailboxService;
@@ -64,6 +65,12 @@ public class MailboxController {
     @PatchMapping("/accounts/{id}")
     public AccountResponse enabled(Principal principal, @PathVariable String id, @Valid @RequestBody EnabledRequest request) {
         return mailbox.setEnabled(owner(principal), id, request.enabled());
+    }
+
+    @PutMapping("/accounts/{id}/seen-arrival")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void markArrivalSeen(Principal principal, @PathVariable String id, @Valid @RequestBody SeenArrivalRequest request) {
+        mailbox.markArrivalSeen(owner(principal), id, request.messageId());
     }
 
     @DeleteMapping("/accounts/{id}")

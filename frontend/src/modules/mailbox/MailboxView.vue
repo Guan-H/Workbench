@@ -74,15 +74,20 @@ const selectedAccount = computed(() => status.value?.accounts.find(account => ac
 const selectedFolder = computed(() => status.value?.folders?.find(folder => folder.path === historyFolder.value))
 const focusedAccount = computed(() => status.value?.accounts.find(account => account.id === status.value?.focusedAccountId))
 const enabledAccounts = computed(() => status.value?.accounts.filter(account => account.enabled).length ?? 0)
+const newArrivals = computed(() => new Map((status.value?.newArrivals ?? []).map((arrival, index) => [
+  arrival.accountId, { messageId: arrival.messageId, index },
+])))
 const matchingAccounts = computed(() => {
   const selectedProvider = accountProvider.value
   const query = accountQuery.value.trim().toLowerCase()
+  const arrivals = newArrivals.value
   return (status.value?.accounts ?? []).filter(account => {
     if (selectedProvider && account.provider !== selectedProvider) return false
     return !query || [account.email, ...account.aliases, providers[account.provider].label]
       .some(value => value.toLowerCase().includes(query))
-  })
+  }).sort((left, right) => (arrivals.get(left.id)?.index ?? arrivals.size) - (arrivals.get(right.id)?.index ?? arrivals.size))
 })
+const newestVisibleArrival = computed(() => newArrivals.value.get(matchingAccounts.value[0]?.id ?? '')?.messageId)
 const accountPages = computed(() => Math.max(1, Math.ceil(matchingAccounts.value.length / accountPageSize.value)))
 const visibleAccounts = computed(() => {
   const offset = (accountPage.value - 1) * accountPageSize.value
@@ -92,6 +97,11 @@ const accountFilters = [accountQuery, accountProvider, accountPageSize] as const
 watch(accountFilters, () => { accountPage.value = 1 })
 watch(accountPages, pages => { accountPage.value = Math.min(accountPage.value, pages) })
 watch([accountPage, ...accountFilters], () => { if (accountsList.value) accountsList.value.scrollTop = 0 })
+watch(newestVisibleArrival, (next, previous) => {
+  if (!next || (previous && BigInt(next) <= BigInt(previous))) return
+  accountPage.value = 1
+  if (accountsList.value) accountsList.value.scrollTop = 0
+})
 const monitoring = computed(() => status.value?.accounts.some(listensTo) ?? false)
 const monitorLabel = computed(() => {
   if (!status.value) return loadError.value ? '状态不可用' : '正在读取状态'
@@ -208,6 +218,18 @@ function setSelection(accountId: string, address = '') {
     page.value = 1
     selectedAccountId.value = accountId
     recipient.value = address
+  }
+}
+
+async function viewAccount(accountId: string) {
+  setSelection(accountId)
+  const arrival = newArrivals.value.get(accountId)
+  if (!arrival) return
+  try {
+    await mailboxApi.markArrivalSeen(accountId, arrival.messageId)
+    await load(true)
+  } catch (cause) {
+    notify(mailboxError(cause), 'error')
   }
 }
 
@@ -492,12 +514,13 @@ function playTone() {
           <div v-else-if="!matchingAccounts.length" class="mail-empty">没有符合筛选条件的邮箱账号。</div>
           <ul v-else ref="accountsList" class="mail-account-list">
             <li v-for="account in visibleAccounts" :key="account.id" class="mail-account"
-              :class="{ 'is-selected': selectedAccountId === account.id }" @click="setSelection(account.id)">
+              :class="{ 'is-selected': selectedAccountId === account.id }" @click="viewAccount(account.id)">
               <div class="mail-account-title">
                 <button class="mail-account-address" type="button" :aria-pressed="selectedAccountId === account.id"
-                  :title="`查看 ${account.email} 的收件记录`" @click.stop="setSelection(account.id)">
+                  :title="`查看 ${account.email} 的收件记录`" @click.stop="viewAccount(account.id)">
                   {{ account.email }}
                 </button>
+                <span v-if="newArrivals.has(account.id)" class="mail-account-new" title="有新邮件">New</span>
                 <AButton type="text" class="icon-button" :aria-label="`复制邮箱地址 ${account.email}`" title="复制邮箱地址"
                   @click.stop="copy(account.email, '邮箱地址')"><Copy :size="15" aria-hidden="true" /></AButton>
                 <ADropdown :trigger="['click']">
@@ -787,6 +810,16 @@ function playTone() {
 .mail-account.is-selected { border-color: var(--color-primary); background: var(--color-accent-soft); }
 .mail-account-title { display: flex; align-items: center; gap: 5px; }
 .mail-account-title .icon-button { flex-shrink: 0; min-height: 34px; }
+.mail-account-new {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--color-accent-warm);
+  background: var(--color-paper-tint);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
 .mail-account-address {
   flex: 1;
   min-width: 0;
