@@ -10,8 +10,10 @@ import DirectoryPicker from './DirectoryPicker.vue'
 import { FolderInput, Upload, X, CheckCircle2 } from 'lucide-vue-next'
 import { api, uploadRequest, ApiError, type UploadProgress, type Note, type ImportLimits, type ImportPreview, type ImportResult } from '../../shared/api/client'
 
-const props = defineProps<{ items: Note[]; destination: string }>()
+const props = defineProps<{ items: Note[]; destination: string; initialFiles?: File[] }>()
 const emit = defineEmits<{ close: []; imported: [result: ImportResult] }>()
+const fileUpload = props.initialFiles !== undefined
+const title = fileUpload ? '上传文件' : '批量导入目录'
 const dialog = ref<HTMLElement>()
 const directoryInput = ref<HTMLInputElement>()
 const filesInput = ref<HTMLInputElement>()
@@ -61,6 +63,7 @@ function choose(chosen: { file: File; path: string }[], skippedDirectories = 0) 
   excludedDirectories.value = skippedDirectories
   preview.value = undefined; result.value = undefined; error.value = ''; operation = crypto.randomUUID()
 }
+if (props.initialFiles) choose(props.initialFiles.map(file => ({ file, path: file.name })))
 async function dropped(event: DragEvent) {
   dragging.value = false
   if (busy.value || uncertain.value || scanning.value || !limits.value) return
@@ -163,19 +166,23 @@ onMounted(async () => {
 onBeforeUnmount(() => { removeEventListener('beforeunload', unloading); if (previousFocus?.isConnected) previousFocus.focus() })
 </script>
 <template>
-  <AppDialog label="批量导入目录" wide>
+  <AppDialog :label="title" wide>
     <section ref="dialog" class="modal wide-modal import-dialog"    @keydown="key">
-      <header><h2><FolderInput :size="19" aria-hidden="true" />批量导入目录</h2><AButton type="text" class="icon-button" title="关闭对话框" aria-label="关闭对话框" :disabled="busy || scanning" @click="close"><X :size="19" /></AButton></header>
+      <header><h2><component :is="fileUpload ? Upload : FolderInput" :size="19" aria-hidden="true" />{{ title }}</h2><AButton type="text" class="icon-button" title="关闭对话框" aria-label="关闭对话框" :disabled="busy || scanning" @click="close"><X :size="19" /></AButton></header>
       <div class="import-body">
         <template v-if="!result">
-          <p class="field-help">选择 Markdown 目录及附件，保留所选目录名称和内部层级。已有目录可以合并，同名文件不会覆盖；发现问题时整批暂停。当前不导入空目录；以 . 开头的目录默认排除。</p>
-          <label for="import-target">导入到</label><DirectoryPicker id="import-target" v-model="target" :items="items" :disabled="busy || scanning || uncertain" />
-          <div class="import-pickers"><AButton :disabled="busy || scanning || uncertain || !limits" @click="directoryInput?.click()"><FolderInput :size="16" aria-hidden="true" />选择目录</AButton><AButton :disabled="busy || scanning || uncertain || !limits" @click="filesInput?.click()"><Upload :size="16" aria-hidden="true" />选择多个文件</AButton></div>
-          <div class="directory-dropzone" :class="{ 'drag-active': dragging, 'drop-disabled': busy || scanning || uncertain }" role="region" aria-label="拖入目录" :aria-busy="scanning" @dragover.prevent.stop="dragging = !busy && !scanning && !uncertain" @dragleave.prevent="dragging = false" @drop.prevent.stop="dropped">
-            <FolderInput :size="26" aria-hidden="true" />
-            <strong>{{ scanning ? '正在读取目录…' : '将本机文件夹拖到这里' }}</strong>
-            <small>只读取你主动拖入的内容，点击“重新预检”后才上传。也可使用上方“选择目录”按钮（系统窗口）。</small>
-          </div>
+          <p v-if="fileUpload" class="field-help">上传到 {{ target || '根目录 /' }}。同名文件不会覆盖。</p>
+          <template v-else>
+            <p class="field-help">选择 Markdown 目录及附件，保留所选目录名称和内部层级。已有目录可以合并，同名文件不会覆盖；发现问题时整批暂停。当前不导入空目录；以 . 开头的目录默认排除。</p>
+            <label for="import-target">导入到</label><DirectoryPicker id="import-target" v-model="target" :items="items" :disabled="busy || scanning || uncertain" />
+            <div class="import-pickers"><AButton :disabled="busy || scanning || uncertain || !limits" @click="directoryInput?.click()"><FolderInput :size="16" aria-hidden="true" />选择目录</AButton><AButton :disabled="busy || scanning || uncertain || !limits" @click="filesInput?.click()"><Upload :size="16" aria-hidden="true" />选择多个文件</AButton></div>
+            <div class="directory-dropzone" :class="{ 'drag-active': dragging, 'drop-disabled': busy || scanning || uncertain }" role="region" aria-label="拖入目录" :aria-busy="scanning" @dragover.prevent.stop="dragging = !busy && !scanning && !uncertain" @dragleave.prevent="dragging = false" @drop.prevent.stop="dropped">
+              <FolderInput :size="26" aria-hidden="true" />
+              <strong>{{ scanning ? '正在读取目录…' : '将本机文件夹拖到这里' }}</strong>
+              <small>只读取你主动拖入的内容，点击“重新预检”后才上传。也可使用上方“选择目录”按钮（系统窗口）。</small>
+            </div>
+          </template>
+          <AButton v-if="fileUpload" :disabled="busy || uncertain || !limits" @click="filesInput?.click()">重新选择文件</AButton>
           <input ref="directoryInput" type="file" webkitdirectory multiple hidden aria-label="选择导入目录" @change="selected" />
           <input ref="filesInput" type="file" multiple hidden aria-label="选择导入文件" @change="selected" />
           <p v-if="limits" class="field-help">每批最多 {{ limits.maxFiles }} 个文件、{{ size(limits.maxBytes) }}；Markdown {{ size(limits.maxNoteBytes) }} / 个，附件 {{ size(limits.maxAttachmentBytes) }} / 个。</p>
@@ -192,9 +199,9 @@ onBeforeUnmount(() => { removeEventListener('beforeunload', unloading); if (prev
             <ImportPreviewTree :key="preview.fingerprint" :entries="preview.entries" />
           </div>
         </template>
-        <div v-else class="import-success" role="status" tabindex="0"><CheckCircle2 :size="30" aria-hidden="true" /><h3>导入成功</h3><p>服务器已确认保存 {{ result.filesCreated }} 个文件，新建 {{ result.foldersCreated }} 个目录，共 {{ size(result.totalBytes) }}。</p><p class="field-help">关闭后可在文件树中展开目录查看。</p></div>
+        <div v-else class="import-success" role="status" tabindex="0"><CheckCircle2 :size="30" aria-hidden="true" /><h3>{{ fileUpload ? '上传成功' : '导入成功' }}</h3><p>服务器已确认保存 {{ result.filesCreated }} 个文件<span v-if="!fileUpload">，新建 {{ result.foldersCreated }} 个目录</span>，共 {{ size(result.totalBytes) }}。</p><p class="field-help">关闭后可在文件树中查看。</p></div>
       </div>
-      <footer><AButton :disabled="busy || scanning" @click="close">{{ result ? '完成' : '取消' }}</AButton><template v-if="!result"><AButton :disabled="busy || scanning || uncertain || !limits || !files.length || !!problems.length" @click="inspect">重新预检</AButton><AButton type="primary" v-if="preview?.canImport" class="primary" :disabled="busy || scanning" @click="commit">{{ uncertain ? '重试确认' : '确认导入' }}</AButton></template></footer>
+      <footer><AButton :disabled="busy || scanning" @click="close">{{ result ? '完成' : '取消' }}</AButton><template v-if="!result"><AButton :disabled="busy || scanning || uncertain || !limits || !files.length || !!problems.length" @click="inspect">{{ fileUpload ? '预检文件' : '重新预检' }}</AButton><AButton type="primary" v-if="preview?.canImport" class="primary" :disabled="busy || scanning" @click="commit">{{ uncertain ? '重试确认' : fileUpload ? '确认上传' : '确认导入' }}</AButton></template></footer>
     </section>
     <ConfirmDialog v-if="closing" title="关闭导入" message="导入结果尚未确认，关闭后请先刷新目录核对，不要直接重新导入。仍要关闭吗？" confirm-label="关闭导入" @answer="value => { closing = false; if (value) emit('close') }" />
   </AppDialog>

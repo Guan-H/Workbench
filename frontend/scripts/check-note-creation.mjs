@@ -131,11 +131,58 @@ export async function checkNoteCreation(page, request, output) {
   await row(note.path).click()
   assert.equal(await root.getAttribute('aria-pressed'), 'false')
   assert.equal(await page.locator('.tree-row.selected').count(), 1)
+
+  const uploadTarget = '交互测试/子目录'
+  const uploadedNotePath = uploadTarget + '/右键上传.MD'
+  const uploadedFilePath = uploadTarget + '/右键附件.bin'
+  const uploadDialog = page.getByRole('dialog', { name: '上传文件', exact: true })
+  const uploadItem = page.getByRole('menuitem', { name: '上传文件', exact: true })
+  const uploadedContent = '# 右键上传\n'
+  async function openUpload(files, keyboard = false) {
+    if (keyboard) await row(uploadTarget).press('Shift+F10')
+    else await row(uploadTarget).click({ button: 'right' })
+    const picker = page.waitForEvent('filechooser')
+    await uploadItem.click()
+    await (await picker).setFiles(files)
+    await uploadDialog.getByText(`上传到 ${uploadTarget}。同名文件不会覆盖。`, { exact: true }).waitFor()
+    await uploadDialog.getByRole('button', { name: '预检文件', exact: true }).click()
+  }
+  await row(note.path).click({ button: 'right' })
+  assert.equal(await uploadItem.count(), 0, 'ordinary files have no upload destination')
+  await page.keyboard.press('Escape')
+  await root.click()
+  await openUpload([
+    { name: '右键上传.MD', mimeType: 'text/markdown', buffer: Buffer.from(uploadedContent) },
+    { name: '右键附件.bin', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 255, 12]) },
+  ])
+  const confirmUpload = uploadDialog.getByRole('button', { name: '确认上传', exact: true })
+  await confirmUpload.waitFor()
+  assert.ok(!(await listed()).some(item => item.path === uploadedNotePath || item.path === uploadedFilePath), 'preview publishes nothing')
+  await confirmUpload.click()
+  await uploadDialog.getByRole('heading', { name: '上传成功', exact: true }).waitFor()
+  await uploadDialog.getByRole('button', { name: '完成', exact: true }).click()
+  await row(uploadedNotePath).waitFor()
+  await row(uploadedFilePath).waitFor()
+  assert.ok((await page.locator('.document-tab').innerText()).includes('说明.md'), 'upload keeps the open note')
+  const uploaded = await listed()
+  const uploadedNote = uploaded.find(item => item.path === uploadedNotePath)
+  assert.equal(uploadedNote?.type, 'note')
+  assert.equal(uploaded.find(item => item.path === uploadedFilePath)?.type, 'attachment')
+  const download = await page.request.get(new URL('/api/v1/files/content?path=' + encodeURIComponent(uploadedFilePath), page.url()).href)
+  assert.equal(download.status(), 200)
+  assert.deepEqual(await download.body(), Buffer.from([0, 255, 12]))
+
+  await openUpload([{ name: '右键上传.MD', mimeType: 'text/markdown', buffer: Buffer.from('不能覆盖') }], true)
+  await uploadDialog.getByRole('heading', { name: '预检未通过，未导入任何内容', exact: true }).waitFor()
+  assert.equal(await confirmUpload.count(), 0)
+  await uploadDialog.getByRole('button', { name: '取消', exact: true }).click()
+  assert.equal((await request('/notes/' + uploadedNote.id)).body.content, uploadedContent)
+
   await navigation.getByRole('button', { name: '回收站', exact: true }).click()
   assert.equal(await page.getByRole('button', { name: '新建文件夹', exact: true }).count(), 0)
   await blank.click({ button: 'right' })
   assert.equal(await page.getByRole('menu').count(), 0)
   await page.keyboard.press('Escape')
   await navigation.getByRole('button', { name: '笔记', exact: true }).click()
-  return { folderId: parent.id, noteId: note.id, notePath: note.path }
+  return { folderId: parent.id, noteId: note.id, notePath: note.path, uploadedNoteId: uploadedNote.id, uploadedNotePath }
 }

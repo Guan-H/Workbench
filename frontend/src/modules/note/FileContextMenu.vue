@@ -2,11 +2,11 @@
 import { Menu as AMenu, MenuItem as AMenuItem } from 'ant-design-vue'
 
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { FolderInput, Pencil, Trash2, RotateCcw, FilePlus2, FolderPlus, BookOpen } from 'lucide-vue-next'
+import { FolderInput, Pencil, Trash2, RotateCcw, FilePlus2, FolderPlus, BookOpen, Upload } from 'lucide-vue-next'
 import type { Note } from '../../shared/api/client'
 
 const props = withDefaults(defineProps<{ note?: Note; destination?: string; x: number; y: number; anchor: HTMLElement; trash?: boolean }>(), { trash: false, destination: '' })
-const emit = defineEmits<{ close: []; action: [action: 'rename' | 'move' | 'delete' | 'restore' | 'new-note' | 'new-folder' | 'copy-novel'] }>()
+const emit = defineEmits<{ close: []; action: [action: 'rename' | 'move' | 'delete' | 'restore' | 'new-note' | 'new-folder' | 'copy-novel' | 'upload'] }>()
 const menu = ref<HTMLElement>()
 const left = ref(Math.max(8, Math.min(props.x, window.innerWidth - 200)))
 const top = ref(Math.max(8, props.y))
@@ -38,14 +38,15 @@ onMounted(async () => {
 onBeforeUnmount(() => { window.removeEventListener('pointerdown', outside); window.removeEventListener('resize', close); window.removeEventListener('scroll', scrolled, true) })
 </script>
 <template>
-  <div ref="menu" :aria-label="note ? note.path + ' 的文件操作' : (destination || '根目录 /') + ' 的新建操作'" class="file-context-menu" :style="{ left: left + 'px', top: top + 'px' }" @keydown="key" @contextmenu.prevent>
+  <div ref="menu" :aria-label="(note?.path || destination || '根目录 /') + ' 的文件操作'" class="file-context-menu" :style="{ left: left + 'px', top: top + 'px' }" @keydown="key" @contextmenu.prevent>
     <AMenu :selectable="false" aria-label="文件操作菜单">
     <AMenuItem key="restore" v-if="trash" @click="emit('action', 'restore')"><RotateCcw :size="16" />恢复</AMenuItem>
     <template v-else>
       <template v-if="!note || note.type === 'folder'">
-        <p class="context-location" :title="note?.path || destination || '根目录 /'">新建位置：{{ note?.path || destination || '根目录 /' }}</p>
+        <p class="context-location" :title="note?.path || destination || '根目录 /'">位置：{{ note?.path || destination || '根目录 /' }}</p>
         <AMenuItem key="new-note" @click="emit('action', 'new-note')"><FilePlus2 :size="16" />{{ note ? '在此新建笔记' : '新建笔记' }}</AMenuItem>
         <AMenuItem key="new-folder" @click="emit('action', 'new-folder')"><FolderPlus :size="16" />{{ note ? '在此新建文件夹' : '新建文件夹' }}</AMenuItem>
+        <AMenuItem key="upload" @click="emit('action', 'upload')"><Upload :size="16" />上传文件</AMenuItem>
       </template>
       <template v-if="note">
         <AMenuItem key="copy-novel" v-if="note.type!=='folder' && /\.(txt|epub|md|pdf)$/i.test(note.path)" @click="emit('action','copy-novel')"><BookOpen :size="16" />复制到书架</AMenuItem>

@@ -159,7 +159,9 @@ const documentView = ref<{ save: () => Promise<boolean>; prepareLeave: () => Pro
 const documentInput = ref<HTMLInputElement>()
 const attachmentInput = ref<HTMLInputElement>()
 const importInput = ref<HTMLInputElement>()
-const directoryImport = ref(false)
+const folderUploadInput = ref<HTMLInputElement>()
+let folderUploadDestination = ''
+const directoryImport = ref<{ destination: string; initialFiles?: File[] }>()
 const exporting = ref(false)
 const transferMenuOpen = ref(false)
 let transferFrame: number | undefined
@@ -183,8 +185,20 @@ onBeforeUnmount(() => { if (transferFrame !== undefined) cancelAnimationFrame(tr
 function transferAction(action: 'markdown' | 'directory' | 'export') {
   transferMenuOpen.value = false
   if (action === 'markdown') importInput.value?.click()
-  else if (action === 'directory') directoryImport.value = true
+  else if (action === 'directory') directoryImport.value = { destination: folder.value }
   else void exportNotes()
+}
+function folderFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (files.length) directoryImport.value = { destination: folderUploadDestination, initialFiles: files }
+}
+
+async function directoryImported() {
+  const request = directoryImport.value
+  if (request?.initialFiles) revealPath.value = ''
+  if (await refresh() && request?.initialFiles) revealPath.value = request.destination
 }
 const uploadProgress = ref<UploadProgress>()
 const exportDialog = ref(false)
@@ -196,12 +210,17 @@ function confirmAction(message: string, title = '确认操作', confirmLabel = '
     confirmation.value = { message, title, confirmLabel, answer: value => { confirmation.value = undefined; resolve(value) } }
   })
 }
-async function fileAction(action: 'rename' | 'move' | 'delete' | 'restore' | 'new-note' | 'new-folder' | 'copy-novel') {
+async function fileAction(action: 'rename' | 'move' | 'delete' | 'restore' | 'new-note' | 'new-folder' | 'copy-novel' | 'upload') {
   const note = contextMenu.value?.note
   const destination = note?.type === 'folder' ? note.path : contextMenu.value?.destination ?? ''
   contextMenu.value?.anchor.focus()
   contextMenu.value = undefined
   if (action === 'new-note' || action === 'new-folder') { await openCreate(action === 'new-note' ? 'note' : 'folder', destination); return }
+  if (action === 'upload') {
+    folderUploadDestination = destination
+    folderUploadInput.value?.click()
+    return
+  }
   if (!note) return
   if(action==='copy-novel') {
     if(note.id===current.value?.id && !await saveNow())return
@@ -1057,7 +1076,8 @@ onBeforeUnmount(() => { ++openSerial; openController?.abort(); window.clearTimeo
     <FileContextMenu v-if="contextMenu" v-bind="contextMenu" :trash="view === 'trash'" @close="contextMenu = undefined" @action="fileAction" />
     <AddToNovelDialog v-if="novelCopy" :file="novelCopy" @close="novelCopy=undefined" @added="novelCopy=undefined;saveFeedback={kind:'success',text:'已加入书籍，正文与源文件保持关联。',duration:2000}" />
     <MoveNoteDialog v-if="moveRequest" v-bind="moveRequest" :items="items" @close="moveRequest = undefined" @moved="moved" />
-    <ImportDirectoryDialog v-if="directoryImport" :items="items" :destination="folder" @close="directoryImport = false" @imported="refresh" />
+    <ImportDirectoryDialog v-if="directoryImport" v-bind="directoryImport" :items="items" @close="directoryImport = undefined" @imported="directoryImported" />
+    <input ref="folderUploadInput" type="file" multiple hidden @change="folderFilesSelected" />
     <input ref="attachmentInput" type="file" hidden @change="($event.target as HTMLInputElement).files?.[0] && upload(($event.target as HTMLInputElement).files![0]!)" />
     <AppDialog :label="modal === 'history' ? '笔记历史' : '处理冲突'" wide v-if="modal">
       <section class="modal wide-modal"   >
