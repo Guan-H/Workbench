@@ -1,6 +1,8 @@
 package com.privatespace.modules.mailbox.mapper;
 
 import com.privatespace.modules.mailbox.entity.MailboxAccountEntity;
+import com.privatespace.modules.mailbox.entity.MailboxBackfillFolder;
+import com.privatespace.modules.mailbox.entity.MailboxFolderCursor;
 import com.privatespace.modules.mailbox.entity.MailboxMessageEntity;
 import com.privatespace.modules.mailbox.entity.MailboxMessageSummary;
 import com.privatespace.modules.mailbox.entity.MailboxMonitorEntity;
@@ -17,14 +19,17 @@ import java.util.List;
 public interface MailboxMapper {
     String ACCOUNT_FIELDS = "id, owner_id, provider, email, aliases, credential, enabled, revision,"
             + " uid_validity, last_uid, last_checked_at, connection_error,"
-            + " watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error";
-    String MESSAGE_FIELDS = "m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder";
-    String ADDRESS_FILTER = """
+            + " watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error,"
+            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error";
+    String MESSAGE_FIELDS = "m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder, m.remote_folder";
+    String MESSAGE_FILTER = """
+            <if test="accountId != null">AND m.mailbox_id = #{accountId}</if>
             <if test="address != null">
                 AND EXISTS (SELECT 1 FROM mailbox_message_recipient r
                             WHERE r.owner_id = m.owner_id AND r.message_id = m.id AND r.address = #{address})
             </if>
             """;
+    String FOLDER_FILTER = "<if test=\"folder != null\">AND m.remote_folder = #{folder}</if>";
 
     @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE owner_id = #{owner} ORDER BY created_at, id")
     List<MailboxAccountEntity> accounts(int owner);
@@ -38,13 +43,16 @@ public interface MailboxMapper {
     @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE enabled = TRUE")
     List<MailboxAccountEntity> enabledAccounts();
 
-    @Select("SELECT owner_id, listening, generation FROM mailbox_monitor WHERE owner_id = #{owner}")
+    @Select("SELECT " + ACCOUNT_FIELDS + " FROM mailbox_account WHERE backfill_state = 'running'")
+    List<MailboxAccountEntity> backfillingAccounts();
+
+    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE owner_id = #{owner}")
     MailboxMonitorEntity monitor(int owner);
 
-    @Select("SELECT owner_id, listening, generation FROM mailbox_monitor WHERE owner_id = #{owner} FOR UPDATE")
+    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE owner_id = #{owner} FOR UPDATE")
     MailboxMonitorEntity lockMonitor(int owner);
 
-    @Select("SELECT owner_id, listening, generation FROM mailbox_monitor WHERE listening = TRUE")
+    @Select("SELECT owner_id, listening, generation, focused_account_id FROM mailbox_monitor WHERE listening = TRUE")
     List<MailboxMonitorEntity> activeMonitors();
 
     @Insert("""
@@ -53,18 +61,21 @@ public interface MailboxMapper {
             """)
     void ensureMonitor(int owner);
 
-    @Insert("""
-            INSERT INTO mailbox_monitor (owner_id, listening) VALUES (#{owner}, #{listening}) AS next_state
-            ON DUPLICATE KEY UPDATE generation = generation + (mailbox_monitor.listening <> next_state.listening),
-                                    listening = next_state.listening
+    @Update("""
+            UPDATE mailbox_monitor
+               SET generation = generation + (listening <> #{listening} OR NOT (focused_account_id <=> #{accountId})),
+                   listening = #{listening}, focused_account_id = #{accountId}
+             WHERE owner_id = #{owner}
             """)
-    void setMonitor(int owner, boolean listening);
+    void setMonitor(int owner, boolean listening, String accountId);
 
     @Insert("""
             INSERT INTO mailbox_account (id, owner_id, provider, email, aliases, credential, uid_validity,
-                                         last_uid, last_checked_at, watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error)
+                                         last_uid, last_checked_at, watch_spam, spam_folder, spam_uid_validity, spam_last_uid,
+                                         spam_error, sync_all_folders, include_folder_history)
             VALUES (#{id}, #{ownerId}, #{provider}, #{email}, #{aliases}, #{credential}, #{uidValidity},
-                    #{lastUid}, UTC_TIMESTAMP(6), #{watchSpam}, #{spamFolder}, #{spamUidValidity}, #{spamLastUid}, #{spamError})
+                    #{lastUid}, UTC_TIMESTAMP(6), #{watchSpam}, #{spamFolder}, #{spamUidValidity}, #{spamLastUid},
+                    #{spamError}, #{syncAllFolders}, #{includeFolderHistory})
             """)
     void insertAccount(MailboxAccountEntity account);
 
@@ -77,11 +88,68 @@ public interface MailboxMapper {
                    spam_uid_validity = IF(watch_spam = #{watchSpam}, spam_uid_validity, #{spamValidity}),
                    spam_last_uid = IF(watch_spam = #{watchSpam}, spam_last_uid, #{spamUid}),
                    spam_error = IF(watch_spam = #{watchSpam}, spam_error, #{spamError}),
-                   watch_spam = #{watchSpam}
+                   watch_spam = #{watchSpam}, sync_all_folders = #{syncAllFolders},
+                   folder_discovery_error = IF(#{syncAllFolders}, folder_discovery_error, NULL)
              WHERE owner_id = #{owner} AND id = #{id} AND revision = #{revision}
             """)
     int updateAccount(int owner, String id, long revision, String aliases, byte[] credential, boolean tested,
-                      boolean watchSpam, String spamFolder, Long spamValidity, Long spamUid, String spamError);
+                      boolean watchSpam, String spamFolder, Long spamValidity, Long spamUid, String spamError, boolean syncAllFolders);
+
+    @Update("""
+            UPDATE mailbox_account SET sync_all_folders = TRUE, include_folder_history = TRUE, watch_spam = TRUE,
+                enabled = FALSE, backfill_state = 'running', backfill_error = NULL, revision = revision + 1
+            WHERE owner_id = #{owner} AND id = #{id}
+            """)
+    void startBackfill(int owner, String id);
+
+    @Delete("DELETE FROM mailbox_backfill_folder WHERE mailbox_id = #{id}")
+    void clearBackfillPlan(String id);
+
+    @Select("SELECT EXISTS (SELECT 1 FROM mailbox_backfill_folder WHERE mailbox_id = #{id})")
+    boolean hasBackfillPlan(String id);
+
+    @Insert("""
+            INSERT INTO mailbox_backfill_folder (mailbox_id, remote_folder, source, uid_validity, last_uid, target_uid)
+            VALUES (#{id}, #{folder.path}, #{folder.source}, #{folder.uidValidity}, #{folder.lastUid}, #{folder.targetUid})
+            """)
+    void insertBackfillFolder(String id, MailboxBackfillFolder folder);
+
+    @Select("""
+            SELECT remote_folder AS path, source, uid_validity, last_uid, target_uid FROM mailbox_backfill_folder
+            WHERE mailbox_id = #{id} AND last_uid < target_uid ORDER BY remote_folder LIMIT 1
+            """)
+    MailboxBackfillFolder nextBackfillFolder(String id);
+
+    @Update("UPDATE mailbox_backfill_folder SET last_uid = #{uid} WHERE mailbox_id = #{id} AND remote_folder = #{path}")
+    void advanceBackfill(String id, String path, long uid);
+
+    @Update("""
+            UPDATE mailbox_account SET backfill_state = #{state}, backfill_error = #{error}
+            WHERE owner_id = #{owner} AND id = #{id}
+            """)
+    void finishBackfill(int owner, String id, String state, String error);
+
+    @Select("SELECT remote_folder, uid_validity, last_uid, error_code FROM mailbox_folder_cursor WHERE mailbox_id = #{id} AND remote_folder = #{path}")
+    MailboxFolderCursor folderCursor(String id, String path);
+
+    @Select("SELECT remote_folder, uid_validity, last_uid, error_code FROM mailbox_folder_cursor WHERE mailbox_id = #{id} ORDER BY remote_folder")
+    List<MailboxFolderCursor> folderCursors(String id);
+
+    @Insert("""
+            INSERT INTO mailbox_folder_cursor (mailbox_id, remote_folder, uid_validity, last_uid)
+            VALUES (#{id}, #{path}, #{validity}, #{uid}) AS synced
+            ON DUPLICATE KEY UPDATE uid_validity = synced.uid_validity, last_uid = synced.last_uid, error_code = NULL
+            """)
+    void markFolderRead(String id, String path, long validity, long uid);
+
+    @Insert("""
+            INSERT INTO mailbox_folder_cursor (mailbox_id, remote_folder, error_code) VALUES (#{id}, #{path}, #{error}) AS failed
+            ON DUPLICATE KEY UPDATE error_code = failed.error_code
+            """)
+    void markFolderError(String id, String path, String error);
+
+    @Update("UPDATE mailbox_account SET folder_discovery_error = #{error} WHERE owner_id = #{owner} AND id = #{id}")
+    void markFolderDiscovery(int owner, String id, String error);
 
     @Update("""
             UPDATE mailbox_account SET enabled = #{enabled}, revision = revision + 1
@@ -142,16 +210,17 @@ public interface MailboxMapper {
             """)
     void insertRecipient(int owner, long message, String address);
 
-    @Select("<script>SELECT COUNT(*) FROM mailbox_message m WHERE m.owner_id = #{owner}" + ADDRESS_FILTER + "</script>")
-    long countHistory(int owner, String address);
+    @Select("<script>SELECT COUNT(*) FROM mailbox_message m WHERE m.owner_id = #{owner}" + MESSAGE_FILTER + FOLDER_FILTER + "</script>")
+    long countHistory(int owner, String accountId, String address, String folder);
 
-    @Select("<script>SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner}" + ADDRESS_FILTER
+    @Select("<script>SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner}" + MESSAGE_FILTER + FOLDER_FILTER
             + " ORDER BY m.received_at DESC, m.id DESC LIMIT #{pageSize} OFFSET #{offset}</script>")
-    List<MailboxMessageSummary> history(int owner, String address, int pageSize, long offset);
+    List<MailboxMessageSummary> history(int owner, String accountId, String address, String folder, int pageSize, long offset);
 
     @Select("<script>SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.code IS NOT NULL"
-            + ADDRESS_FILTER + " ORDER BY m.received_at DESC, m.id DESC LIMIT 1</script>")
-    MailboxMessageSummary latestCode(int owner, String address);
+            + " AND m.source_folder IN ('inbox', 'spam')"
+            + MESSAGE_FILTER + " ORDER BY m.received_at DESC, m.id DESC LIMIT 1</script>")
+    MailboxMessageSummary latestCode(int owner, String accountId, String address);
 
     @Select("SELECT " + MESSAGE_FIELDS + ", m.body, m.raw_message, m.detail_status, m.verification_links "
             + "FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.id = #{id}")

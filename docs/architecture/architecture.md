@@ -1865,10 +1865,20 @@ API Key 在后端加密保存，独立服务器密钥由部署秘密配置提供
 
 服务端通过 Angus Mail 与服务商固定 IMAPS 地址连接，开启证书及主机名校验。收件箱和垃圾邮件文件夹只读打开，获取正文使用 PEEK。监听器为每个账号的启用文件夹分别复用连接，每三秒并行检查，按文件夹保存状态。优先识别 IMAP LIST 的 `\Junk` 标记，对未返回标记的服务器匹配常见垃圾邮件文件夹名称。认证或证书出错后等待 30 秒再自动重试，未发现垃圾邮件文件夹时等待 60 秒，也可立即手动测试。开始／停止持久化在 MySQL。收件时按监控代次和账号修订号核对，防止已暂停、停止、移除或编辑的后台任务写回过时结果。 [IMAP 特殊文件夹规范](https://datatracker.ietf.org/doc/html/rfc6154) [Gmail IMAP 扩展](https://developers.google.com/workspace/gmail/imap/imap-extensions)
 
-V40 新增 `mailbox_monitor`、`mailbox_account`、`mailbox_message` 和 `mailbox_message_recipient`。首次接入按收件箱当前 UID 设定起点。消息与地址索引、游标在一个事务写入，按邮箱 ID、UIDVALIDITY 和 UID 去重。邮箱服务商重新分配编号时保留已收历史，并以新编号体系建立收件起点。移除账号时仅清除凭据和账号配置，消息副本继续可查。
+V40 新增 `mailbox_monitor`、`mailbox_account`、`mailbox_message` 和 `mailbox_message_recipient`。创建账号接口 `POST /api/v1/mailbox/accounts` 接受可选 `includeHistory`。省略或为 true 时将收件箱和已启用的垃圾邮件游标初始化为 0，从目前仍存在的历史邮件开始读取。为 false 时使用文件夹当前 UID。垃圾邮件暂不可用时，保留无文件夹路径的零游标以便后续补收。既有账号和已有迁移保持不变。消息、地址索引和游标在同一事务写入。邮箱服务商重新分配编号时保留已收历史，并以新编号体系建立收件起点。移除账号时仅清除凭据和账号配置，消息副本继续可查。
 
 V41 为垃圾邮件增加独立游标和默认开启的账号设置。原有邮件的来源为收件箱，原有收件箱游标沿用。消息去重键增加 IMAP 文件夹路径，避免两个文件夹的相同 UID 互相覆盖。接口新增账号的 `watchSpam`、`spamReady` 和 `spamError`，邮件列表和详情使用 `sourceFolder` 标识 `inbox` 或 `spam`。
 
+V42 在 `mailbox_monitor` 增加可空的 `focused_account_id`，空值表示所有已启用账号，并为账号历史查询增加索引。`PUT /api/v1/mailbox/monitor` 在 `listening: true` 时接受可选 `accountId`，服务端校验归属并启用目标账号；省略或传空值时恢复全部已启用账号。`listening: false` 保留当前范围。定时检查和手动刷新均应用该范围，范围变化更新监听代次，避免旧任务写回。移除目标账号时在同一事务内停止监听并清除范围。`GET /api/v1/mailbox` 返回 `focusedAccountId`。状态和历史接口均支持组合 `accountId`、`recipient` 筛选，账号收件按邮件入库时的邮箱 ID 查询，收件别名仍基于地址索引。
+
+历史收件与增量收件使用同一轮询流程。每次只查有上限的 UID 范围，正文读取遵循原批量和大小限制。成功持久化后才推进游标，空 UID 区间可推进至已知边界。后端最多并行执行四个文件夹的收件检查。
+
+V43 新增 `mailbox_folder_cursor`，为额外的 IMAP 文件夹各自保存 UIDVALIDITY、UID 游标和错误状态。已存在账号保持原同步范围，创建账号接口和编辑接口接受 `syncAllFolders`，全文件夹模式同时启用垃圾邮件。轮询器通过 IMAP LIST 递归发现可选择的文件夹，保留收件箱与垃圾邮件的既有任务，其余文件夹由每账号一个任务轮询。列表每分钟刷新，也可手动刷新。发现的文件夹均以只读方式打开，结果落库与游标推进共用事务。单文件夹失败保留进度，其他文件夹继续。当服务商返回多标签时按账号、远端路径和 IMAP UID 存储各文件夹记录。 [IMAP 规范](https://www.rfc-editor.org/rfc/rfc9051.html) [Gmail 标签与 IMAP](https://developers.google.com/workspace/gmail/imap/imap-extensions)
+
+历史查询支持精确 `folder` 路径筛选，状态接口为 `accountId` 对应的账号返回 `folders`，邮件摘要和详情提供 `remoteFolder`，`sourceFolder` 包含 `other`。验证码置顶和提示音只查询 `inbox`、`spam`。后端接受最多 700 字符的文件夹路径，超限时常规同步显示警告并继续其余文件夹。
+
+V44 将 `POST /api/v1/mailbox/accounts/{id}/backfill` 改为一次性补收。事务内暂停目标账号的持续监听、启用全文件夹并设置 `backfillState` 为 `running`，重复请求沿用当前任务。任务不依赖全局监听开关及范围。`mailbox_backfill_folder` 保存启动时各文件夹的 UIDVALIDITY 和 UID 上界，以及批次进度。每批在同一事务保存邮件和进度，扫描到上界后同步更新常规监听游标。所有文件夹完成时标记 `complete`，账号保持暂停；发生远端读取错误时标记 `failed` 并返回 `backfillError`，可重新发起。后台重启后调度器继续处理已保存的任务。账号修订号变化使旧工作结果失效。
+
 凭据按现有服务端 AES-256-GCM 方式加密，使用独立的 `PRIVATE_SPACE_MAIL_ENCRYPTION_KEY`。附加认证数据绑定账户 ID、邮箱账号 ID、服务商和地址。备份恢复时同时保留该独立密钥。邮件内容和原文由后端访问控制保护。大于 8 MiB 的邮件保存信封信息，正文和原文可在原邮箱查阅。
 
-凭据处理接口仅返回状态和必要元数据。详情接口返回已解码的纯文本、原文及筛选过的 SheerID 链接，正文和原文作为文本展示。确认链接的 GET 请求由用户浏览器在新标签页发起。
+凭据处理接口仅返回状态和必要元数据。邮件详情接口保留纯文本 `body`、MIME 原文 `raw` 与筛选过的 SheerID 链接，从已保存的 MIME 字节即时生成可选 `bodyHtml`，优先展示 HTML 备选正文，并保留标题、段落、列表、引用和数据表格。服务端在 jsoup 白名单清理前，将声明为展示用途的表格以及缺少表头、标题和重复多列数据的布局网格按行展开，跳过空单元格。浏览器用现有 DOMPurify 再清理。外链、外部图片、表单和发件方 CSS 均不进入正文视图。没有可用 HTML 预览时使用纯文本，原文继续按文本展示。确认链接的 GET 请求由用户浏览器在新标签页发起。 [MIME 备选格式](https://www.rfc-editor.org/rfc/rfc2046) [jsoup 白名单](https://jsoup.org/apidocs/org/jsoup/safety/Safelist) [W3C 数据表格与布局表格](https://www.w3.org/WAI/tutorials/tables/tips/)

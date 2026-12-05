@@ -40,8 +40,9 @@ public class MailboxController {
     }
 
     @GetMapping
-    public StatusResponse status(Principal principal, @RequestParam(required = false) String recipient) {
-        return mailbox.status(owner(principal), recipient);
+    public StatusResponse status(Principal principal, @RequestParam(required = false) String accountId,
+                                 @RequestParam(required = false) String recipient) {
+        return mailbox.status(owner(principal), accountId, recipient);
     }
 
     @PostMapping("/accounts")
@@ -71,10 +72,16 @@ public class MailboxController {
         mailbox.remove(owner(principal), id);
     }
 
+    @PostMapping("/accounts/{id}/backfill")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void backfill(Principal principal, @PathVariable String id) {
+        mailbox.backfill(owner(principal), id);
+    }
+
     @PutMapping("/monitor")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void listen(Principal principal, @Valid @RequestBody MonitorRequest request) {
-        mailbox.setListening(owner(principal), request.listening());
+        mailbox.setListening(owner(principal), request.listening(), request.accountId());
     }
 
     @PostMapping("/refresh")
@@ -84,9 +91,11 @@ public class MailboxController {
     }
 
     @GetMapping("/messages")
-    public HistoryResponse history(Principal principal, @RequestParam(required = false) String recipient,
+    public HistoryResponse history(Principal principal, @RequestParam(required = false) String accountId,
+                                   @RequestParam(required = false) String recipient,
+                                   @RequestParam(required = false) String folder,
                                    @RequestParam(defaultValue = "1") int page, @RequestParam(defaultValue = "10") int pageSize) {
-        return mailbox.history(owner(principal), recipient, page, pageSize);
+        return mailbox.history(owner(principal), accountId, recipient, folder, page, pageSize);
     }
 
     @GetMapping("/messages/{id}")

@@ -6,4 +6,9 @@ public record MailboxAccountEntity(String id, int ownerId, String provider, Stri
                                    byte[] credential, boolean enabled, long revision, long uidValidity,
                                    long lastUid, LocalDateTime lastCheckedAt, String connectionError,
                                    boolean watchSpam, String spamFolder, Long spamUidValidity, Long spamLastUid,
-                                   String spamError) {}
+                                   String spamError, boolean syncAllFolders, boolean includeFolderHistory,
+                                   String folderDiscoveryError, String backfillState, String backfillError) {
+    public boolean backfilling() {
+        return "running".equals(backfillState);
+    }
+}

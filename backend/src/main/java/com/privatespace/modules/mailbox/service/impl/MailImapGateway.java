@@ -8,7 +8,6 @@ import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
-import jakarta.mail.UIDFolder;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.eclipse.angus.mail.imap.IMAPMessage;
 import org.eclipse.angus.mail.imap.IMAPStore;
@@ -35,6 +34,7 @@ import java.util.function.Function;
 final class MailImapGateway {
     private static final int MAX_RAW_BYTES = 8 * 1024 * 1024;
     private static final int BATCH_SIZE = 20;
+    private static final int UID_WINDOW = 128;
     private static final int MAX_BATCH_BYTES = 12 * 1024 * 1024;
     private static final Set<String> SPAM_NAMES = Set.of(
             "junk", "spam", "junk e-mail", "junk email", "垃圾邮件", "垃圾郵件", "垃圾箱");
@@ -56,11 +56,33 @@ final class MailImapGateway {
 
     record Incoming(long uid, Instant receivedAt, MailContent.Decoded content, byte[] raw, String detailStatus) {}
 
+    record ReadBatch(long lastUid, List<Incoming> messages) {}
+
+    record FolderPaths(List<String> paths, boolean truncated) {}
+
+    record HistoryFolder(String path, MailFolder source) {}
+
     Connection open(MailProvider provider, String address, String credential) {
         return open(provider, address, credential, MailFolder.INBOX);
     }
 
     Connection open(MailProvider provider, String address, String credential, MailFolder source) {
+        FolderSession login = connect(provider, address, credential);
+        try {
+            String path = "INBOX";
+            if (source == MailFolder.SPAM) {
+                IMAPFolder spam = findSpam(login.listSelectable(), provider);
+                if (spam == null) throw new ApiException(422, "MAIL_SPAM_UNAVAILABLE", "邮箱未通过 IMAP 提供垃圾邮件文件夹。");
+                path = spam.getFullName();
+            }
+            return login.open(path, true);
+        } catch (ApiException error) {
+            login.close();
+            throw error;
+        }
+    }
+
+    FolderSession connect(MailProvider provider, String address, String credential) {
         Endpoint destination = endpoints.apply(provider);
         Properties settings = new Properties();
         settings.setProperty("mail.imaps.ssl.checkserveridentity", "true");
@@ -74,29 +96,26 @@ final class MailImapGateway {
         if (testSocketFactory != null) settings.put("mail.imaps.ssl.socketFactory", testSocketFactory);
         Session session = Session.getInstance(settings);
         IMAPStore store = null;
-        IMAPFolder folder = null;
         try {
             store = (IMAPStore) session.getStore("imaps");
             store.connect(destination.host(), destination.port(), address, credential);
-            folder = source == MailFolder.INBOX ? (IMAPFolder) store.getFolder("INBOX") : findSpam(store, provider);
-            folder.open(Folder.READ_ONLY);
-            return new Connection(session, store, folder, address);
+            return new FolderSession(session, store, address);
         } catch (MessagingException error) {
-            close(folder, store);
+            close(null, store);
             throw failure(error);
-        } catch (ApiException error) {
-            close(folder, store);
-            throw error;
         }
     }
 
-    private static IMAPFolder findSpam(IMAPStore store, MailProvider provider) throws MessagingException {
+    private static IMAPFolder findSpam(List<IMAPFolder> folders, MailProvider provider) {
         IMAPFolder named = null;
-        for (Folder listed : store.getDefaultFolder().list("*")) {
-            if (!(listed instanceof IMAPFolder folder) || folder.getFullName().length() > 255
-                    || "INBOX".equalsIgnoreCase(folder.getFullName())) continue;
-            String[] attributes = folder.getAttributes();
-            if (Arrays.stream(attributes).anyMatch("\\Noselect"::equalsIgnoreCase)) continue;
+        for (IMAPFolder folder : folders) {
+            if (folder.getFullName().length() > 700) continue;
+            String[] attributes;
+            try {
+                attributes = folder.getAttributes();
+            } catch (MessagingException error) {
+                throw failure(error);
+            }
             if (Arrays.stream(attributes).anyMatch("\\Junk"::equalsIgnoreCase)) return folder;
 
             String fullName = folder.getFullName().toLowerCase(Locale.ROOT);
@@ -107,8 +126,79 @@ final class MailImapGateway {
                 named = folder;
             }
         }
-        if (named != null) return named;
-        throw new ApiException(422, "MAIL_SPAM_UNAVAILABLE", "邮箱未通过 IMAP 提供垃圾邮件文件夹。");
+        return named;
+    }
+
+    static final class FolderSession implements AutoCloseable {
+        private final Session session;
+        private final IMAPStore store;
+        private final String address;
+
+        private FolderSession(Session session, IMAPStore store, String address) {
+            this.session = session;
+            this.store = store;
+            this.address = address;
+        }
+
+        FolderPaths otherPaths(MailProvider provider, boolean separateSpam) {
+            List<IMAPFolder> folders = listSelectable();
+            IMAPFolder spam = separateSpam ? findSpam(folders, provider) : null;
+            List<String> paths = folders.stream().map(Folder::getFullName)
+                    .filter(path -> spam == null || !path.equals(spam.getFullName())).distinct().sorted().toList();
+            return new FolderPaths(paths.stream().filter(path -> path.length() <= 700).toList(),
+                    paths.stream().anyMatch(path -> path.length() > 700));
+        }
+
+        List<HistoryFolder> historyFolders(MailProvider provider) {
+            List<IMAPFolder> folders = listSelectable();
+            IMAPFolder spam = findSpam(folders, provider);
+            String spamPath = spam == null ? null : spam.getFullName();
+            List<HistoryFolder> result = new ArrayList<>();
+            result.add(new HistoryFolder("INBOX", MailFolder.INBOX));
+            for (IMAPFolder folder : folders) {
+                String path = folder.getFullName();
+                if (path.length() > 700) {
+                    throw new ApiException(422, "MAIL_FOLDER_PATH_TOO_LONG", "邮箱有路径过长的文件夹，无法完整补收。");
+                }
+                result.add(new HistoryFolder(path, path.equals(spamPath) ? MailFolder.SPAM : MailFolder.OTHER));
+            }
+            return result.stream().distinct().toList();
+        }
+
+        private List<IMAPFolder> listSelectable() {
+            try {
+                List<IMAPFolder> folders = new ArrayList<>();
+                for (Folder listed : store.getDefaultFolder().list("*")) {
+                    if (!(listed instanceof IMAPFolder folder) || folder.getFullName().isEmpty()
+                            || "INBOX".equalsIgnoreCase(folder.getFullName())) continue;
+                    if (Arrays.stream(folder.getAttributes()).noneMatch(attribute ->
+                            "\\Noselect".equalsIgnoreCase(attribute) || "\\NonExistent".equalsIgnoreCase(attribute))
+                            && (folder.getType() & Folder.HOLDS_MESSAGES) != 0) {
+                        folders.add(folder);
+                    }
+                }
+                return folders;
+            } catch (MessagingException error) {
+                throw failure(error);
+            }
+        }
+
+        Connection open(String path, boolean closeStore) {
+            IMAPFolder folder = null;
+            try {
+                folder = (IMAPFolder) store.getFolder(path);
+                folder.open(Folder.READ_ONLY);
+                return new Connection(session, closeStore ? store : null, folder, address);
+            } catch (MessagingException error) {
+                MailImapGateway.close(folder, null);
+                throw failure(error);
+            }
+        }
+
+        @Override
+        public void close() {
+            MailImapGateway.close(null, store);
+        }
     }
 
     static final class Connection implements AutoCloseable {
@@ -137,6 +227,10 @@ final class MailImapGateway {
             }
         }
 
+        Cursor initialPosition(boolean includeHistory) {
+            return includeHistory ? new Cursor(uidValidity(), 0L) : currentEnd();
+        }
+
         String folderName() {
             return inbox.getFullName();
         }
@@ -149,24 +243,42 @@ final class MailImapGateway {
             }
         }
 
-        List<Incoming> readAfter(long lastUid) {
+        ReadBatch readAfter(long lastUid) {
+            return readAfter(lastUid, null);
+        }
+
+        ReadBatch readAfter(long lastUid, Long targetUid) {
             try {
+                long limit = targetUid == null ? Long.MAX_VALUE : targetUid;
+                if (lastUid >= limit) return new ReadBatch(lastUid, List.of());
+                int count = inbox.getMessageCount();
+                if (count == 0) return new ReadBatch(targetUid == null ? lastUid : limit, List.of());
+                long newest = inbox.getUID(inbox.getMessage(count));
+                if (newest <= lastUid) return new ReadBatch(targetUid == null ? lastUid : limit, List.of());
+                // Skip UIDs before the first surviving message without advancing beyond the known newest UID.
+                long start = Math.max(lastUid + 1, inbox.getUID(inbox.getMessage(1)));
+                if (start > Math.min(newest, limit)) return new ReadBatch(targetUid == null ? lastUid : limit, List.of());
+                long end = Math.min(Math.min(newest, limit), start + UID_WINDOW - 1);
                 List<Pending> pending = new ArrayList<>();
-                for (Message message : inbox.getMessagesByUID(lastUid + 1, UIDFolder.LASTUID)) {
+                for (Message message : inbox.getMessagesByUID(start, end)) {
+                    if (message == null || message.isExpunged()) continue;
                     long uid = inbox.getUID(message);
-                    // An IMAP range ending in * may still return the last message when its UID is too small.
-                    if (uid > lastUid) pending.add(new Pending(uid, (IMAPMessage) message));
+                    if (uid >= start && uid <= end) pending.add(new Pending(uid, (IMAPMessage) message));
                 }
                 pending.sort(Comparator.comparingLong(Pending::uid));
                 List<Incoming> batch = new ArrayList<>();
                 int rawBytes = 0;
+                long processed = lastUid;
                 for (Pending item : pending.subList(0, Math.min(pending.size(), BATCH_SIZE))) {
                     Incoming next = read(item.uid(), item.message());
                     batch.add(next);
+                    processed = item.uid();
                     if (next.raw() != null) rawBytes += next.raw().length;
                     if (rawBytes >= MAX_BATCH_BYTES) break;
                 }
-                return batch;
+                if (batch.size() < pending.size()) return new ReadBatch(processed, batch);
+                // Deleted messages can leave a gap between the newest live UID and the saved snapshot boundary.
+                return new ReadBatch(targetUid != null && end == newest ? limit : end, batch);
             } catch (MessagingException | IOException error) {
                 throw failure(error);
             }
@@ -231,6 +343,6 @@ final class MailImapGateway {
                 return new ApiException(502, "MAIL_TLS_FAILED", "未能建立通过证书校验的邮箱加密连接。");
             }
         }
-        return new ApiException(502, "MAIL_CONNECTION_FAILED", "无法读取邮箱收件箱，请检查 IMAP 权限和服务器连接。");
+        return new ApiException(502, "MAIL_CONNECTION_FAILED", "无法读取邮箱，请检查 IMAP 权限和服务器连接。");
     }
 }

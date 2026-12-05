@@ -27,7 +27,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Produces text and inert link data. The application never renders or loads the sender's HTML. */
+/** Extracts plain text, verification codes, and approved link data for storage. */
 final class MailContent {
     private static final String VERIFICATION_HOST = "services.sheerid.com";
     private static final String[] DELIVERY_HEADERS = {"Delivered-To", "X-Original-To", "X-Envelope-To", "Envelope-To"};

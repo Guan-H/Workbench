@@ -1,6 +1,7 @@
 import { api, apiResponse } from '../../shared/api/client'
 
 export type MailProvider = 'alibaba' | 'gmail' | 'qq'
+type FolderSource = 'inbox' | 'spam' | 'other'
 
 export interface MailboxAccount {
   id: string
@@ -13,6 +14,10 @@ export interface MailboxAccount {
   watchSpam: boolean
   spamReady: boolean
   spamError: string | null
+  syncAllFolders: boolean
+  folderDiscoveryError: string | null
+  backfillState: 'running' | 'complete' | 'failed' | null
+  backfillError: string | null
 }
 
 export interface MailSummary {
@@ -23,12 +28,14 @@ export interface MailSummary {
   recipient: string
   recipients: string[]
   code: string | null
-  sourceFolder: 'inbox' | 'spam'
+  sourceFolder: FolderSource
+  remoteFolder: string
 }
 
 export interface MailDetail {
   message: MailSummary
   body: string
+  bodyHtml?: string | null
   raw: string | null
   detailStatus: 'available' | 'too-large' | 'decode-failed'
   verificationLinks: string[]
@@ -36,10 +43,12 @@ export interface MailDetail {
 
 export interface MailboxStatus {
   listening: boolean
+  focusedAccountId: string | null
   credentialStorageReady: boolean
   accounts: MailboxAccount[]
   latestCode: MailSummary | null
   latestUnfilteredCode: MailSummary | null
+  folders: { path: string; source: FolderSource; error: string | null }[]
 }
 
 export interface MailHistory {
@@ -55,28 +64,42 @@ export const providers = {
   qq: { label: 'QQ 邮箱', credential: 'QQ 邮箱授权码' },
 } satisfies Record<MailProvider, { label: string; credential: string }>
 
-export const mailFolderLabels = { inbox: '收件箱', spam: '垃圾邮件' } satisfies Record<MailSummary['sourceFolder'], string>
+export function mailFolderLabel(source: FolderSource, path: string) {
+  if (source === 'inbox') return '收件箱'
+  if (source === 'spam') return '垃圾邮件'
+  return path
+}
 
 const accountPath = (id: string) => `/mailbox/accounts/${encodeURIComponent(id)}`
 const messagePath = (id: string) => `/mailbox/messages/${encodeURIComponent(id)}`
-const query = (recipient: string) => recipient ? { recipient } : {} as Record<string, string>
+function query(accountId: string, recipient: string) {
+  const params = new URLSearchParams()
+  if (accountId) params.set('accountId', accountId)
+  if (recipient) params.set('recipient', recipient)
+  return params
+}
 
 export const mailboxApi = {
-  status: (recipient: string, signal: AbortSignal) =>
-    api<MailboxStatus>(`/mailbox?${new URLSearchParams(query(recipient))}`, { signal }),
-  history: (recipient: string, page: number, signal: AbortSignal) =>
-    api<MailHistory>(`/mailbox/messages?${new URLSearchParams({ ...query(recipient), page: String(page) })}`, { signal }),
+  status: (accountId: string, recipient: string, signal: AbortSignal) =>
+    api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
+  history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal) => {
+    const params = query(accountId, recipient)
+    if (folder) params.set('folder', folder)
+    params.set('page', String(page))
+    return api<MailHistory>(`/mailbox/messages?${params}`, { signal })
+  },
   detail: (id: string, signal: AbortSignal) => api<MailDetail>(messagePath(id), { signal }),
-  add: (body: { provider: MailProvider; email: string; aliases: string[]; credential: string; watchSpam: boolean }) =>
+  add: (body: { provider: MailProvider; email: string; aliases: string[]; credential: string; watchSpam: boolean; includeHistory: boolean; syncAllFolders: boolean }) =>
     api<MailboxAccount>('/mailbox/accounts', { method: 'POST', body: JSON.stringify(body) }),
-  edit: (id: string, body: { aliases: string[]; credential?: string; watchSpam: boolean }) =>
+  edit: (id: string, body: { aliases: string[]; credential?: string; watchSpam: boolean; syncAllFolders: boolean }) =>
     api<MailboxAccount>(accountPath(id), { method: 'PUT', body: JSON.stringify(body) }),
   test: (id: string) => api<MailboxAccount>(`${accountPath(id)}/test`, { method: 'POST' }),
   enable: (id: string, enabled: boolean) =>
     api<MailboxAccount>(accountPath(id), { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   remove: (id: string) => apiResponse(accountPath(id), { method: 'DELETE' }),
-  monitor: (listening: boolean) =>
-    apiResponse('/mailbox/monitor', { method: 'PUT', body: JSON.stringify({ listening }) }),
+  backfill: (id: string) => apiResponse(`${accountPath(id)}/backfill`, { method: 'POST' }),
+  monitor: (listening: boolean, accountId: string | null) =>
+    apiResponse('/mailbox/monitor', { method: 'PUT', body: JSON.stringify({ listening, accountId }) }),
   refresh: () => apiResponse('/mailbox/refresh', { method: 'POST' }),
 }
 

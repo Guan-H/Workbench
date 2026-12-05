@@ -9,7 +9,9 @@ import jakarta.mail.Message;
 import jakarta.mail.Session;
 import jakarta.mail.Message.RecipientType;
 import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeBodyPart;
 import jakarta.mail.internet.MimeMessage;
+import jakarta.mail.internet.MimeMultipart;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +42,9 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
@@ -55,6 +59,7 @@ class MailboxConsoleIT {
     static final String FIRST = "alpha@workbench.test";
     static final String SECOND = "beta@workbench.test";
     static final String BROWSER_ACCOUNT = "browser@workbench.test";
+    static final String BATCH_ACCOUNT = "batch@workbench.test";
     static final String ALIAS = "alias@workbench.test";
     static final String SECRET = "imap-fixture-" + UUID.randomUUID();
     static final String WEB_PASSWORD = "web-fixture-" + UUID.randomUUID();
@@ -151,6 +156,18 @@ class MailboxConsoleIT {
         var alpha = first.setUser(FIRST, FIRST, SECRET);
         var beta = second.setUser(SECOND, SECOND, SECRET);
         first.setUser(BROWSER_ACCOUNT, BROWSER_ACCOUNT, SECRET);
+        var batch = first.setUser(BATCH_ACCOUNT, BATCH_ACCOUNT, SECRET);
+        first.setUser("batch-retry@workbench.test", "batch-retry@workbench.test", SECRET);
+        first.setUser("batch-third@workbench.test", "batch-third@workbench.test", SECRET);
+        first.setUser("batch-fourth@workbench.test", "batch-fourth@workbench.test", SECRET);
+        for (int i = 1; i <= 5; i++) {
+            String address = "paging-" + i + "@workbench.test";
+            first.setUser(address, address, SECRET);
+        }
+        appendFolder("paging-1@workbench.test", "Sent", true,
+                message("recipient@workbench.test", "已发送文件夹测试邮件", "验证码 121212", false));
+        for (int i = 1; i <= 23; i++) send(batch, BATCH_ACCOUNT, "已有的收件箱邮件 " + i, "历史测试内容", false);
+        appendJunk(BATCH_ACCOUNT, "已有的垃圾邮件", "历史垃圾邮件测试内容", true);
         send(alpha, FIRST, "接入前的邮件", "旧验证码 990011", false);
         appendJunk("接入前的垃圾邮件", "旧验证码 991122", true);
         assertThat(call("GET", "/mailbox", null).statusCode()).isEqualTo(401);
@@ -196,10 +213,26 @@ class MailboxConsoleIT {
         String plainLink = LINK + "&suffix=unchanged.";
         send(alpha, FIRST, "纯文本验证链接", "验证地址\n" + plainLink, false);
         for (int i = 2; i <= 11; i++) send(alpha, FIRST, "分页用邮件 " + i, "分页测试内容", false);
-        send(alpha, FIRST, "验证链接测试邮件",
-                "<p>核对验证码 654321。</p><img src=\"https://tracking.workbench.invalid/test\">"
+        String verificationLayout = """
+                <center><table role="presentation"><tr><td align="center"><table>
+                <tr><td><table><tr><td>&nbsp;<br></td></tr></table></td></tr>
+                <tr><td align="center">还差最后一步</td></tr>
+                <tr><td height="50">&nbsp;</td></tr>
+                <tr><td align="center">请完成学生身份验证。</td></tr>
+                </table></td></tr></table></center>
+                """;
+        sendAlternatives(alpha, FIRST, "验证链接测试邮件", "备用纯文本版本\n验证码 654321。", verificationLayout
+                        + "<h2>账户验证</h2><p>核对<strong>验证码</strong> 654321。<br>请保留此邮件。</p>"
+                        + "<ol><li>输入验证码</li><li>完成验证</li></ol>"
+                        + "<table role=\"presentation\"><tr><td><table><tr><th>项目</th><th>状态</th></tr>"
+                        + "<tr><td>邮箱</td><td>待验证</td></tr></table></td></tr></table>"
+                        + "<table><tr><td>名额</td><td>1</td></tr><tr><td>可用天数</td><td>30</td></tr></table>"
+                        + "<img src=\"https://tracking.workbench.invalid/test\" alt=\"验证说明图\">"
+                        + "<style>p { color: purple }</style>"
                         + "<a href=\"" + LINK.replace("&", "&amp;") + "\">Verify</a>"
-                        + "<a href=\"https://services.sheerid.com.attacker.invalid/verify/not-valid\">忽略</a>", true);
+                        + "<a href=\"https://services.sheerid.com.attacker.invalid/verify/not-valid\">忽略</a>"
+                        + "<p>" + "long-unbroken-text".repeat(34) + "</p>"
+                        + "<p>邮件详情滚动检查。</p>".repeat(40));
         until(() -> total("") == 17);
         JsonNode secondPage = require("GET", "/mailbox/messages?page=2", null, 200);
         assertThat(secondPage.path("items").size()).isEqualTo(7);
@@ -208,6 +241,9 @@ class MailboxConsoleIT {
             if ("纯文本验证链接".equals(item.path("subject").asString())) {
                 var plainDetail = require("GET", "/mailbox/messages/" + item.path("id").asString(), null, 200);
                 assertThat(plainDetail.path("verificationLinks").get(0).asString()).isEqualTo(plainLink);
+                assertThat(plainDetail.path("body").asString().lines().findFirst()).contains("验证地址");
+                assertThat(plainDetail.path("body").asString().lines().count()).isEqualTo(2);
+                assertThat(plainDetail.path("bodyHtml").isNull()).isTrue();
             }
         }
         assertThat(secondPage.path("items").valueStream().map(item -> item.path("subject").asString()).toList())
@@ -216,7 +252,12 @@ class MailboxConsoleIT {
         String messageId = newest.path("id").asString();
         assertThat(newest.path("code").asString()).isEqualTo("654321");
         var detail = require("GET", "/mailbox/messages/" + messageId, null, 200);
-        assertThat(detail.path("raw").asString()).contains("text/html");
+        assertThat(detail.path("raw").asString()).contains("text/html", "<table role");
+        assertThat(detail.path("body").asString()).contains("备用纯文本版本");
+        assertThat(detail.path("bodyHtml").asString())
+                .contains("<p>还差最后一步</p>", "<p>请完成学生身份验证。</p>", "<h2>账户验证</h2>", "<strong>验证码</strong>",
+                        "<br>", "<ol>", "<table>", "<td>可用天数</td>", "验证说明图")
+                .doesNotContain("备用纯文本版本", "tracking.workbench.invalid", "<img", "<center", "&nbsp;", "<style", "href=");
         assertThat(detail.path("verificationLinks").size()).isOne();
         assertThat(detail.path("verificationLinks").get(0).asString()).isEqualTo(LINK);
         assertThat(first.getReceivedMessages()).isNotEmpty().allMatch(mail -> {
@@ -242,18 +283,132 @@ class MailboxConsoleIT {
         var spamDetail = require("GET", "/mailbox/messages/" + spam.path("id").asString(), null, 200).path("message");
         assertThat(spamDetail.path("sourceFolder").asString()).isEqualTo("spam");
 
-        if ("1".equals(System.getenv("IT_MAILBOX_BROWSER"))) verifyBrowser();
+        if ("1".equals(System.getenv("IT_MAILBOX_BROWSER"))) {
+            verifyBrowser();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_account WHERE email LIKE 'batch%@workbench.test'",
+                    Integer.class)).isEqualTo(4);
+            assertThat(total(BATCH_ACCOUNT)).isEqualTo(24);
+        }
 
+        int beforeSpamToggle = total("");
         require("PUT", "/mailbox/accounts/" + alphaId, Map.of("watchSpam", false, "aliases", new String[]{ALIAS}), 200);
         appendJunk("未监听时的垃圾邮件", "验证码 778811", false);
         send(alpha, FIRST, "关闭垃圾邮件后仍收到收件箱", "收件箱测试", false);
-        until(() -> total("") == 20);
+        until(() -> total("") == beforeSpamToggle + 1);
         require("PUT", "/mailbox/accounts/" + alphaId, Map.of("watchSpam", true, "aliases", new String[]{ALIAS}), 200);
         appendJunk("重新启用后的垃圾邮件", "验证码 889922", false);
-        until(() -> total("") == 21);
+        until(() -> total("") == beforeSpamToggle + 2);
         assertThat(require("GET", "/mailbox", null, 200).path("latestCode").path("code").asString()).isEqualTo("889922");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_message WHERE source_folder = 'spam'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_message WHERE mailbox_id = ? AND source_folder = 'spam'",
+                Integer.class, alphaId)).isEqualTo(2);
+        verifyFocusedPolling(alpha, alphaId);
+        verifyFolderBackfill(alphaId);
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
+    }
+
+    private void verifyFolderBackfill(String alphaId) throws Exception {
+        for (String path : List.of("Sent", "Drafts", "Trash", "Projects")) {
+            appendFolder(FIRST, path, true, message(ALIAS, "历史 " + path, "验证码 898989", false));
+        }
+        Message[] history = new Message[183];
+        for (int index = 0; index < history.length; index++) {
+            history[index] = message(ALIAS, "归档历史 " + index, "归档内容", false);
+        }
+        appendFolder(FIRST, "Projects/Archive", true, history);
+        String accountHistory = "/mailbox/messages?accountId=" + alphaId;
+        String archive = accountHistory + "&folder=Projects%2FArchive";
+        int previousTotal = require("GET", accountHistory, null, 200).path("total").asInt();
+        assertThat(require("GET", archive, null, 200).path("total").asInt()).isZero();
+        require("POST", "/mailbox/accounts/" + UUID.randomUUID() + "/backfill", null, 404);
+        require("POST", "/mailbox/accounts/" + alphaId + "/backfill", null, 202);
+        assertThat(require("GET", "/mailbox", null, 200).path("listening").asBoolean()).isFalse();
+        until(() -> jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_backfill_folder WHERE mailbox_id = ?", Integer.class, alphaId) > 0);
+        assertThat(mailboxAccount(alphaId).path("backfillState").asString()).isEqualTo("running");
+        require("PATCH", "/mailbox/accounts/" + alphaId, Map.of("enabled", true), 409);
+        appendFolder(FIRST, "Projects/Archive", false, message(ALIAS, "补收开始后的来信", "增量内容", false));
+        require("POST", "/mailbox/accounts/" + alphaId + "/backfill", null, 202);
+        until(() -> mailboxAccount(alphaId).path("backfillState").asString().equals("complete"));
+        assertThat(mailboxAccount(alphaId).path("enabled").asBoolean()).isFalse();
+        assertThat(require("GET", archive, null, 200).path("total").asInt()).isEqualTo(history.length);
+        assertThat(require("GET", accountHistory, null, 200).path("total").asInt()).isEqualTo(previousTotal + history.length + 7);
+        var status = require("GET", "/mailbox?accountId=" + alphaId, null, 200);
+        assertThat(status.path("folders").valueStream().map(folder -> folder.path("path").asString()).toList())
+                .contains("INBOX", "Junk", "Sent", "Drafts", "Trash", "Projects", "Projects/Archive");
+        assertThat(status.path("latestCode").path("code").asString()).isNotEqualTo("898989");
+        var item = require("GET", archive, null, 200).path("items").get(0);
+        assertThat(item.path("sourceFolder").asString()).isEqualTo("other");
+        assertThat(require("GET", "/mailbox/messages/" + item.path("id").asString(), null, 200)
+                .path("message").path("remoteFolder").asString()).isEqualTo("Projects/Archive");
+
+        String otherAddress = "backfill-neighbor@workbench.test";
+        var other = first.setUser(otherAddress, otherAddress, SECRET);
+        require("POST", "/mailbox/accounts", account("alibaba", otherAddress, SECRET), 201);
+        require("PUT", "/mailbox/monitor", Map.of("listening", true), 204);
+        send(other, otherAddress, "其他账号继续监听", "监听状态测试", false);
+        require("POST", "/mailbox/refresh", null, 202);
+        until(() -> total(otherAddress) == 1);
+        assertThat(require("GET", archive, null, 200).path("total").asInt()).isEqualTo(history.length);
+        require("PATCH", "/mailbox/accounts/" + alphaId, Map.of("enabled", true), 200);
+        until(() -> require("GET", archive, null, 200).path("total").asInt() == history.length + 1);
+        require("POST", "/mailbox/accounts/" + alphaId + "/backfill", null, 202);
+        until(() -> mailboxAccount(alphaId).path("backfillState").asString().equals("complete"));
+        assertThat(mailboxAccount(alphaId).path("enabled").asBoolean()).isFalse();
+        assertThat(require("GET", archive, null, 200).path("total").asInt()).isEqualTo(history.length + 1);
+        assertThat(require("GET", "/mailbox", null, 200).path("listening").asBoolean()).isTrue();
+        try (var store = folderFixtureStore(FIRST)) {
+            Folder remote = store.getFolder("Projects/Archive");
+            remote.open(Folder.READ_ONLY);
+            for (Message mail : remote.getMessages()) assertThat(mail.isSet(jakarta.mail.Flags.Flag.SEEN)).isFalse();
+            remote.close(false);
+        }
+        System.out.println("PASS: independent one-time backfill, fixed folder boundaries, auto-stop, isolated listening, deduplication, and read-only fetch.");
+    }
+
+    private JsonNode mailboxAccount(String id) {
+        return require("GET", "/mailbox", null, 200).path("accounts").valueStream()
+                .filter(account -> id.equals(account.path("id").asString())).findFirst().orElseThrow();
+    }
+
+    private void verifyFocusedPolling(GreenMailUser alpha, String alphaId) throws Exception {
+        String otherAddress = "other-focus@workbench.test";
+        var other = first.setUser(otherAddress, otherAddress, SECRET);
+        String otherId = require("POST", "/mailbox/accounts", account("alibaba", otherAddress, SECRET), 201).path("id").asString();
+        String alphaAliasHistory = "/mailbox/messages?accountId=" + alphaId + "&recipient=" + ALIAS;
+        String otherHistory = "/mailbox/messages?accountId=" + otherId;
+
+        require("PATCH", "/mailbox/accounts/" + alphaId, Map.of("enabled", false), 200);
+        require("PUT", "/mailbox/monitor", Map.of("listening", true, "accountId", alphaId), 204);
+        require("PUT", "/mailbox/monitor", Map.of("listening", true, "accountId", UUID.randomUUID().toString()), 404);
+        assertThat(require("GET", "/mailbox", null, 200).path("focusedAccountId").asString()).isEqualTo(alphaId);
+        var otherChecked = jdbc.queryForObject("SELECT last_checked_at FROM mailbox_account WHERE id = ?", LocalDateTime.class, otherId);
+
+        send(other, ALIAS, "非监听账号邮件", "验证码 345601", false);
+        send(alpha, ALIAS, "仅监听账号邮件", "验证码 345602", false);
+        until(() -> require("GET", alphaAliasHistory, null, 200).path("total").asInt() == 2);
+        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isZero();
+
+        require("PUT", "/mailbox/monitor", Map.of("listening", false), 204);
+        var stopped = require("GET", "/mailbox", null, 200);
+        assertThat(stopped.path("listening").asBoolean()).isFalse();
+        assertThat(stopped.path("focusedAccountId").asString()).isEqualTo(alphaId);
+        send(alpha, ALIAS, "单邮箱手动刷新", "验证码 345603", false);
+        require("POST", "/mailbox/refresh", null, 202);
+        until(() -> require("GET", alphaAliasHistory, null, 200).path("total").asInt() == 3);
+        assertThat(jdbc.queryForObject("SELECT last_checked_at FROM mailbox_account WHERE id = ?", LocalDateTime.class, otherId)).isEqualTo(otherChecked);
+        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isZero();
+
+        require("PUT", "/mailbox/monitor", Map.of("listening", true), 204);
+        until(() -> require("GET", otherHistory, null, 200).path("total").asInt() == 1);
+        assertThat(require("GET", "/mailbox", null, 200).path("focusedAccountId").isNull()).isTrue();
+        assertThat(require("GET", "/mailbox?accountId=" + otherId + "&recipient=" + ALIAS, null, 200)
+                .path("latestCode").path("code").asString()).isEqualTo("345601");
+        require("PUT", "/mailbox/monitor", Map.of("listening", true, "accountId", otherId), 204);
+        require("DELETE", "/mailbox/accounts/" + otherId, null, 204);
+        var removed = require("GET", "/mailbox", null, 200);
+        assertThat(removed.path("focusedAccountId").isNull()).isTrue();
+        assertThat(removed.path("listening").asBoolean()).isFalse();
+        assertThat(require("GET", otherHistory, null, 200).path("total").asInt()).isEqualTo(1);
+        System.out.println("PASS: focused scheduled and manual IMAPS, account-scoped history, resume all, and removal.");
     }
 
     private void verifyBrowser() throws Exception {
@@ -274,23 +429,51 @@ class MailboxConsoleIT {
     }
 
     private static Map<String, Object> account(String provider, String email, String secret) {
-        return Map.of("provider", provider, "email", email, "credential", secret, "aliases", new String[]{ALIAS});
+        return Map.of("provider", provider, "email", email, "credential", secret, "aliases", new String[]{ALIAS},
+                "includeHistory", false, "syncAllFolders", false);
     }
 
     private static void send(GreenMailUser user, String recipient, String subject, String body, boolean html) throws Exception {
         user.deliver(message(recipient, subject, body, html));
     }
 
+    private static void sendAlternatives(GreenMailUser user, String recipient, String subject, String text, String html) throws Exception {
+        var message = message(recipient, subject, text, false);
+        var alternatives = new MimeMultipart("alternative");
+        var plainPart = new MimeBodyPart();
+        plainPart.setText(text, "UTF-8");
+        alternatives.addBodyPart(plainPart);
+        var htmlPart = new MimeBodyPart();
+        htmlPart.setText(html, "UTF-8", "html");
+        alternatives.addBodyPart(htmlPart);
+        message.setContent(alternatives);
+        message.saveChanges();
+        user.deliver(message);
+    }
+
     private static void appendJunk(String subject, String body, boolean create) throws Exception {
+        appendJunk(FIRST, subject, body, create);
+    }
+
+    private static void appendJunk(String recipient, String subject, String body, boolean create) throws Exception {
+        appendFolder(recipient, "Junk", create, message(recipient, subject, body, false));
+    }
+
+    private static void appendFolder(String recipient, String path, boolean create, Message... messages) throws Exception {
+        try (var store = folderFixtureStore(recipient)) {
+            Folder folder = store.getFolder(path);
+            if (create) assertThat(folder.create(Folder.HOLDS_MESSAGES)).isTrue();
+            folder.appendMessages(messages);
+        }
+    }
+
+    private static jakarta.mail.Store folderFixtureStore(String recipient) throws Exception {
         Properties properties = new Properties();
         properties.put("mail.imaps.ssl.socketFactory", trust);
         properties.setProperty("mail.imaps.ssl.checkserveridentity", "true");
-        try (var store = Session.getInstance(properties).getStore("imaps")) {
-            store.connect("127.0.0.1", first.getImaps().getPort(), FIRST, SECRET);
-            Folder junk = store.getFolder("Junk");
-            if (create) assertThat(junk.create(Folder.HOLDS_MESSAGES)).isTrue();
-            junk.appendMessages(new Message[]{message(FIRST, subject, body, false)});
-        }
+        var store = Session.getInstance(properties).getStore("imaps");
+        store.connect("127.0.0.1", first.getImaps().getPort(), recipient, SECRET);
+        return store;
     }
 
     private static MimeMessage message(String recipient, String subject, String body, boolean html) throws Exception {
@@ -318,7 +501,7 @@ class MailboxConsoleIT {
     }
 
     private void until(BooleanSupplier condition) throws InterruptedException {
-        long deadline = System.nanoTime() + Duration.ofSeconds(22).toNanos();
+        long deadline = System.nanoTime() + Duration.ofSeconds(40).toNanos();
         while (!condition.getAsBoolean()) {
             if (System.nanoTime() >= deadline) throw new AssertionError("Mailbox did not reach expected polling state");
             Thread.sleep(150);

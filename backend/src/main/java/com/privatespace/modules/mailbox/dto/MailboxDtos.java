@@ -15,7 +15,7 @@ public final class MailboxDtos {
                                 @NotBlank @Size(max = 254) String email,
                                 @NotBlank @Size(max = 1024) String credential,
                                 @Size(max = 20) List<@NotBlank @Size(max = 254) String> aliases,
-                                Boolean watchSpam) {
+                                Boolean watchSpam, Boolean includeHistory, Boolean syncAllFolders) {
         @Override
         public String toString() {
             return "CreateRequest[mailbox credential redacted]";
@@ -24,7 +24,7 @@ public final class MailboxDtos {
 
     public record UpdateRequest(@Size(max = 1024) String credential,
                                 @NotNull @Size(max = 20) List<@NotBlank @Size(max = 254) String> aliases,
-                                Boolean watchSpam) {
+                                Boolean watchSpam, Boolean syncAllFolders) {
         @Override
         public String toString() {
             return "UpdateRequest[mailbox credential redacted]";
@@ -33,20 +33,23 @@ public final class MailboxDtos {
 
     public record AccountResponse(String id, String provider, String email, List<String> aliases,
                                   boolean enabled, Instant lastCheckedAt, String connectionError,
-                                  boolean watchSpam, boolean spamReady, String spamError) {}
+                                  boolean watchSpam, boolean spamReady, String spamError, boolean syncAllFolders, String folderDiscoveryError,
+                                  String backfillState, String backfillError) {}
 
-    public record MonitorRequest(@NotNull Boolean listening) {}
+    public record FolderResponse(String path, String source, String error) {}
+
+    public record MonitorRequest(@NotNull Boolean listening, @Size(max = 36) String accountId) {}
 
     public record EnabledRequest(@NotNull Boolean enabled) {}
 
-    public record StatusResponse(boolean listening, boolean credentialStorageReady, List<AccountResponse> accounts,
-                                 MessageResponse latestCode, MessageResponse latestUnfilteredCode) {}
+    public record StatusResponse(boolean listening, String focusedAccountId, boolean credentialStorageReady, List<AccountResponse> accounts,
+                                 MessageResponse latestCode, MessageResponse latestUnfilteredCode, List<FolderResponse> folders) {}
 
     public record MessageResponse(String id, Instant receivedAt, String sender, String subject, String recipient,
-                                  List<String> recipients, String code, String sourceFolder) {}
+                                  List<String> recipients, String code, String sourceFolder, String remoteFolder) {}
 
     public record HistoryResponse(int page, int pageSize, long total, List<MessageResponse> items) {}
 
-    public record DetailResponse(MessageResponse message, String body, String raw, String detailStatus,
+    public record DetailResponse(MessageResponse message, String body, String bodyHtml, String raw, String detailStatus,
                                  List<String> verificationLinks) {}
 }

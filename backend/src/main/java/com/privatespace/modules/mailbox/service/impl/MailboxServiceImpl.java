@@ -4,6 +4,7 @@ import com.privatespace.common.exception.ApiException;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.CreateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.FolderResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.MessageResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
@@ -16,18 +17,22 @@ import com.privatespace.modules.mailbox.mapper.MailboxMapper;
 import com.privatespace.modules.mailbox.service.MailboxService;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.MessagingException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -48,13 +53,18 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
-    public StatusResponse status(int owner, String recipient) {
+    @Transactional(readOnly = true)
+    public StatusResponse status(int owner, String accountId, String recipient) {
         String filter = filter(recipient);
         var monitor = mapper.monitor(owner);
-        var accounts = mapper.accounts(owner).stream().map(MailboxServiceImpl::response).toList();
-        var latest = message(mapper.latestCode(owner, filter), filter);
-        var unfiltered = filter == null ? latest : message(mapper.latestCode(owner, null), null);
-        return new StatusResponse(monitor != null && monitor.listening(), cipher.ready(), accounts, latest, unfiltered);
+        String focusedAccountId = monitor == null ? null : monitor.focusedAccountId();
+        var accounts = mapper.accounts(owner);
+        var selected = accounts.stream().filter(account -> account.id().equals(accountId)).findFirst().orElse(null);
+        var latest = message(mapper.latestCode(owner, accountId, filter), filter);
+        var unfiltered = filter == null && Objects.equals(accountId, focusedAccountId) ? latest
+                : message(mapper.latestCode(owner, focusedAccountId, null), null);
+        return new StatusResponse(monitor != null && monitor.listening(), focusedAccountId, cipher.ready(),
+                accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected));
     }
 
     @Override
@@ -68,15 +78,18 @@ public class MailboxServiceImpl implements MailboxService {
             throw duplicate();
         }
         String id = UUID.randomUUID().toString();
+        boolean includeHistory = !Boolean.FALSE.equals(request.includeHistory());
         MailImapGateway.Cursor baseline;
         try (var mailbox = imap.open(provider, email, credential)) {
-            baseline = mailbox.currentEnd();
+            baseline = mailbox.initialPosition(includeHistory);
         }
-        boolean watchSpam = !Boolean.FALSE.equals(request.watchSpam());
-        SpamProbe spam = watchSpam ? probeSpam(provider, email, credential) : SpamProbe.EMPTY;
+        boolean syncAllFolders = request.syncAllFolders() != null ? request.syncAllFolders() : !Boolean.FALSE.equals(request.watchSpam());
+        boolean watchSpam = syncAllFolders || !Boolean.FALSE.equals(request.watchSpam());
+        SpamProbe spam = watchSpam ? probeSpam(provider, email, credential, includeHistory) : SpamProbe.EMPTY;
         var account = new MailboxAccountEntity(id, owner, provider.id(), email, aliases,
                 cipher.encrypt(owner, id, provider.id(), email, credential), true, 1, baseline.uidValidity(),
-                baseline.lastUid(), null, null, watchSpam, spam.path(), spam.validity(), spam.uid(), spam.error());
+                baseline.lastUid(), null, null, watchSpam, spam.path(), spam.validity(), spam.uid(), spam.error(),
+                syncAllFolders, includeHistory, null, null, null);
         try {
             transactions.executeWithoutResult(status -> {
                 mapper.ensureMonitor(owner);
@@ -95,7 +108,8 @@ public class MailboxServiceImpl implements MailboxService {
         String aliases = aliases(request.aliases(), account.email());
         byte[] encrypted = account.credential();
         MailProvider provider = MailProvider.fromId(account.provider());
-        boolean watchSpam = request.watchSpam() == null ? account.watchSpam() : request.watchSpam();
+        boolean syncAllFolders = request.syncAllFolders() == null ? account.syncAllFolders() : request.syncAllFolders();
+        boolean watchSpam = syncAllFolders || (request.watchSpam() == null ? account.watchSpam() : request.watchSpam());
         boolean testing = request.credential() != null && !request.credential().isBlank();
         String changed = null;
         if (testing) {
@@ -107,10 +121,10 @@ public class MailboxServiceImpl implements MailboxService {
         SpamProbe spam = SpamProbe.EMPTY;
         if (watchSpam && !account.watchSpam()) {
             String credential = changed != null ? changed : cipher.decrypt(owner, id, account.provider(), account.email(), encrypted);
-            spam = probeSpam(provider, account.email(), credential);
+            spam = probeSpam(provider, account.email(), credential, false);
         }
         if (mapper.updateAccount(owner, id, account.revision(), aliases, encrypted, testing, watchSpam,
-                spam.path(), spam.validity(), spam.uid(), spam.error()) == 0) {
+                spam.path(), spam.validity(), spam.uid(), spam.error(), syncAllFolders) == 0) {
             throw new ApiException(409, "MAIL_ACCOUNT_CHANGED", "该账号已被其他操作更新，请刷新后重试。");
         }
         poller.invalidate(id);
@@ -126,7 +140,7 @@ public class MailboxServiceImpl implements MailboxService {
             validate(provider, account.email(), credential);
             mapper.markConnection(owner, id, account.revision(), null);
             if (account.watchSpam()) {
-                SpamProbe spam = probeSpam(provider, account.email(), credential);
+                SpamProbe spam = probeSpam(provider, account.email(), credential, false);
                 mapper.markSpamConnection(owner, id, account.revision(), spam.error());
                 if (spam.error() == null) poller.invalidate(id);
             }
@@ -139,21 +153,55 @@ public class MailboxServiceImpl implements MailboxService {
 
     @Override
     public AccountResponse setEnabled(int owner, String id, boolean enabled) {
-        owned(owner, id);
-        if (mapper.setEnabled(owner, id, enabled) > 0) poller.invalidate(id);
+        boolean changed = Boolean.TRUE.equals(transactions.execute(status -> {
+            var account = mapper.lockAccount(owner, id);
+            if (account == null) throw accountMissing();
+            if (enabled) requireBackfillStopped(account);
+            return mapper.setEnabled(owner, id, enabled) > 0;
+        }));
+        if (changed) poller.invalidate(id);
         if (enabled) poller.request(owner, false);
         return response(owned(owner, id));
     }
 
     @Override
     public void remove(int owner, String id) {
-        if (mapper.removeAccount(owner, id) == 0) throw accountMissing();
+        transactions.executeWithoutResult(status -> {
+            var monitor = mapper.lockMonitor(owner);
+            if (mapper.removeAccount(owner, id) == 0) throw accountMissing();
+            if (monitor != null && id.equals(monitor.focusedAccountId())) mapper.setMonitor(owner, false, null);
+        });
         poller.invalidate(id);
     }
 
     @Override
-    public void setListening(int owner, boolean listening) {
-        mapper.setMonitor(owner, listening);
+    public void backfill(int owner, String id) {
+        if (!cipher.ready()) throw MailCredentialCipher.unavailable();
+        boolean started = Boolean.TRUE.equals(transactions.execute(status -> {
+            var account = mapper.lockAccount(owner, id);
+            if (account == null) throw accountMissing();
+            if (account.backfilling()) return false;
+            mapper.startBackfill(owner, id);
+            mapper.clearBackfillPlan(id);
+            return true;
+        }));
+        if (started) poller.invalidate(id);
+        poller.requestBackfill(owned(owner, id));
+    }
+
+    @Override
+    public void setListening(int owner, boolean listening, String accountId) {
+        transactions.executeWithoutResult(status -> {
+            mapper.ensureMonitor(owner);
+            var monitor = mapper.lockMonitor(owner);
+            if (listening && accountId != null) {
+                var account = mapper.lockAccount(owner, accountId);
+                if (account == null) throw accountMissing();
+                requireBackfillStopped(account);
+                mapper.setEnabled(owner, accountId, true);
+            }
+            mapper.setMonitor(owner, listening, listening ? accountId : monitor.focusedAccountId());
+        });
         if (listening) poller.request(owner, false);
         else mapper.accounts(owner).forEach(account -> poller.invalidate(account.id()));
     }
@@ -166,15 +214,18 @@ public class MailboxServiceImpl implements MailboxService {
 
     @Override
     @Transactional(readOnly = true)
-    public HistoryResponse history(int owner, String recipient, int page, int pageSize) {
+    public HistoryResponse history(int owner, String accountId, String recipient, String folder, int page, int pageSize) {
         if (page < 1 || pageSize < 1 || pageSize > 50) {
             throw new ApiException(400, "MAIL_PAGE_INVALID", "分页参数无效。");
         }
         String filter = filter(recipient);
-        long total = mapper.countHistory(owner, filter);
+        if (folder != null && (folder.isEmpty() || folder.length() > 700)) {
+            throw new ApiException(400, "MAIL_FOLDER_INVALID", "文件夹名称无效。");
+        }
+        long total = mapper.countHistory(owner, accountId, filter, folder);
         long offset = ((long) page - 1) * pageSize;
         return new HistoryResponse(page, pageSize, total,
-                mapper.history(owner, filter, pageSize, offset).stream().map(item -> message(item, filter)).toList());
+                mapper.history(owner, accountId, filter, folder, pageSize, offset).stream().map(item -> message(item, filter)).toList());
     }
 
     @Override
@@ -182,9 +233,18 @@ public class MailboxServiceImpl implements MailboxService {
         var entity = mapper.detail(owner, id);
         if (entity == null) throw new ApiException(404, "MAIL_NOT_FOUND", "邮件不存在。");
         var message = message(new MailboxMessageSummary(entity.id(), entity.receivedAt(), entity.sender(),
-                entity.subject(), entity.recipient(), entity.recipients(), entity.code(), entity.sourceFolder()), null);
-        String raw = entity.rawMessage() == null ? null : new String(entity.rawMessage(), StandardCharsets.UTF_8);
-        return new DetailResponse(message, entity.body(), raw, entity.detailStatus(), entity.verificationLinks().lines().toList());
+                entity.subject(), entity.recipient(), entity.recipients(), entity.code(), entity.sourceFolder(), entity.remoteFolder()), null);
+        byte[] savedMime = entity.rawMessage();
+        String raw = savedMime == null ? null : new String(savedMime, StandardCharsets.UTF_8);
+        String bodyHtml = null;
+        if (savedMime != null && "available".equals(entity.detailStatus())) {
+            try {
+                bodyHtml = MailBodyPreview.html(savedMime);
+            } catch (MessagingException | IOException | RuntimeException unreadable) {
+                // Retain the stored plain-text body and MIME source if the preview cannot be reconstructed.
+            }
+        }
+        return new DetailResponse(message, entity.body(), bodyHtml, raw, entity.detailStatus(), entity.verificationLinks().lines().toList());
     }
 
     private MailboxAccountEntity owned(int owner, String id) {
@@ -199,12 +259,13 @@ public class MailboxServiceImpl implements MailboxService {
         }
     }
 
-    private SpamProbe probeSpam(MailProvider provider, String email, String credential) {
+    private SpamProbe probeSpam(MailProvider provider, String email, String credential, boolean includeHistory) {
         try (var folder = imap.open(provider, email, credential, MailFolder.SPAM)) {
-            var cursor = folder.currentEnd();
+            var cursor = folder.initialPosition(includeHistory);
             return new SpamProbe(folder.folderName(), cursor.uidValidity(), cursor.lastUid(), null);
         } catch (ApiException error) {
-            return new SpamProbe(null, null, null, error.code());
+            // A zero UID without a folder preserves the backfill choice until the folder is accessible.
+            return new SpamProbe(null, null, includeHistory ? 0L : null, error.code());
         }
     }
 
@@ -250,13 +311,31 @@ public class MailboxServiceImpl implements MailboxService {
     private static AccountResponse response(MailboxAccountEntity account) {
         return new AccountResponse(account.id(), account.provider(), account.email(), account.aliases().lines().toList(),
                 account.enabled(), instant(account.lastCheckedAt()), account.connectionError(), account.watchSpam(),
-                account.spamFolder() != null && account.spamError() == null, account.spamError());
+                account.watchSpam() && account.spamFolder() != null && account.spamError() == null, account.spamError(),
+                account.syncAllFolders(), account.folderDiscoveryError(), account.backfillState(), account.backfillError());
+    }
+
+    private static void requireBackfillStopped(MailboxAccountEntity account) {
+        if (account.backfilling()) throw new ApiException(409, "MAIL_BACKFILL_RUNNING", "该账号正在补收历史邮件，完成后可恢复监听。");
+    }
+
+    private List<FolderResponse> folders(MailboxAccountEntity account) {
+        if (account == null) return List.of();
+        var entries = new LinkedHashMap<String, FolderResponse>();
+        entries.put("INBOX", new FolderResponse("INBOX", MailFolder.INBOX.id(), account.connectionError()));
+        if (account.spamFolder() != null) {
+            entries.put(account.spamFolder(), new FolderResponse(account.spamFolder(), MailFolder.SPAM.id(), account.spamError()));
+        }
+        mapper.folderCursors(account.id()).forEach(folder -> entries.putIfAbsent(folder.remoteFolder(),
+                new FolderResponse(folder.remoteFolder(), MailFolder.OTHER.id(), folder.errorCode())));
+        return List.copyOf(entries.values());
     }
 
     private static MessageResponse message(MailboxMessageSummary summary, String filter) {
         if (summary == null) return null;
         return new MessageResponse(Long.toString(summary.id()), instant(summary.receivedAt()), summary.sender(), summary.subject(),
-                filter != null ? filter : summary.recipient(), summary.recipients().lines().toList(), summary.code(), summary.sourceFolder());
+                filter != null ? filter : summary.recipient(), summary.recipients().lines().toList(), summary.code(),
+                summary.sourceFolder(), summary.remoteFolder());
     }
 
     private static Instant instant(LocalDateTime value) {

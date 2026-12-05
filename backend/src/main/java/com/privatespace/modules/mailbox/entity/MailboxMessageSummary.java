@@ -3,4 +3,4 @@ package com.privatespace.modules.mailbox.entity;
 import java.time.LocalDateTime;
 
 public record MailboxMessageSummary(long id, LocalDateTime receivedAt, String sender, String subject,
-                                    String recipient, String recipients, String code, String sourceFolder) {}
+                                    String recipient, String recipients, String code, String sourceFolder, String remoteFolder) {}
