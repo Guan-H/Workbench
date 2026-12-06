@@ -1,5 +1,17 @@
 # 私有空间部署记录
 
+## 2026-12-07 iCloud 与邮箱管理发布
+
+北京时间 01:07:40 完成发布 `preview-20261207-cbb2eae`，应用来源为 `main` 的 `cbb2eae55b4299f432ba0382798405251dbfc455`。Git 源码归档 SHA-256 为 `1f8cdbbfed63d5458babba59fd826cc00b93210fbcdd93e119bc0686f375475e`，生产后端 JAR SHA-256 为 `e6bb43d9f3a243a10addfd618b6204ab31f9a525ae26cdcb56e4d24114f56279`。
+
+本次启用 iCloud 邮箱接入、隐藏地址批量生成和匿名收件标记。邮箱控制台同时支持清空工作台邮件副本、跨文件夹补收最新一封、二次确认后批量移除所选账号。生产使用独立的隐藏地址加密密钥和生成器内部令牌。生成器通过 `compose.icloud-hme.yml` 启动，未映射公网端口，生产未导入测试账号或会话。
+
+停写窗口为 01:06:47 至 01:07:40，共 53 秒。数据库、文件对象、Caddy 卷和旧配置的一致性备份保存在 `/var/backups/workbench/preview-20261207-cbb2eae`，并通过摘要校验。Flyway 从 V46 升至 V48，失败迁移数为零。恢复公网前核对 68 张既有表原列的行数和内容摘要、文件对象摘要与升级前一致。MySQL 和 WordPress 容器保留。
+
+公网 HTTPS、HTTP 跳转、后端就绪、匿名接口访问限制、安全 Cookie、邮箱静态资源和同步助手下载校验通过。Chrome 打开生产登录页并解码 iCloud 图标。生成器通过内部授权检查，并与 Apple 国际区及中国区服务完成 HTTPS 连通性检查。生产后端与 iCloud、阿里及 QQ 邮箱的 IMAPS TLS 握手通过，Gmail IMAPS 探测仍超时。
+
+独立环境的 `MailboxConsoleIT` 和 6 项生成器 Python 单元测试通过。真实 Apple 测试创建了 2 个隐藏地址，其中 1 个已验证转发并由工作台识别，另 1 个尚无来信，同批余项遇到 Apple 限流。经用户确认开启全部邮箱功能，生产未执行真实 Apple 账号授权或收信测试。
+
 ## 2026-12-06 邮箱界面与独立监听发布
 
 北京时间 04:11:24 完成发布 `preview-20261206-717b1a9`，来源为已推送 `main` 的 `717b1a9d8e756b6b1513255a2290d79e4cf010a7`。Git 源码归档 SHA-256 为 `5f66df975d31d3d722d1da08aaf511bb3242ea21c25bacea7129f6b0dd26c89d`。发布包括单封最新邮件卡片、全局新邮件提醒、按监听状态排序、逐邮箱启停、浅色样式及官方服务商图标。添加和批量导入账号的服务商下拉也显示官方图标。
@@ -289,10 +301,11 @@ sudo test -f "$PROD_DIR/.env" || exit 1
 dc() {
   sudo docker compose -p workbench --project-directory "$PROD_DIR" \
     --env-file "$PROD_DIR/.env" -f "$PROD_DIR/compose.yml" \
-    -f "$PROD_DIR/compose.ai.yml" -f "$PROD_DIR/compose.mailbox.yml" "$@"
+    -f "$PROD_DIR/compose.ai.yml" -f "$PROD_DIR/compose.mailbox.yml" \
+    -f "$PROD_DIR/compose.icloud-hme.yml" "$@"
 }
 dc ps
-dc logs --tail=200 backend web mysql
+dc logs --tail=200 backend web mysql icloud-generator
 ```
 
 当前生产已初始化，升级后匿名状态接口确认 `initialized:true`，继续使用原账户登录，无需重新初始化。以下凭证读取命令仅适用于全新、尚未初始化的部署，在服务器确定 `PROD_DIR` 后执行；凭证只应由用户在自己的终端读取并直接填入页面，不要发到聊天或写进文档：
