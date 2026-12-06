@@ -316,7 +316,108 @@ class MailboxConsoleIT {
                 Integer.class, alphaId)).isEqualTo(2);
         verifyFocusedPolling(alpha, alphaId);
         verifyFolderBackfill(alphaId);
+        verifyIcloudPolling();
+        verifyLocalMailboxOperations();
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
+    }
+
+    private void verifyLocalMailboxOperations() throws Exception {
+        String target = "local-operations@workbench.test";
+        String neighbor = "local-operations-neighbor@workbench.test";
+        var targetUser = first.setUser(target, target, SECRET);
+        var neighborUser = first.setUser(neighbor, neighbor, SECRET);
+        var inboxHistory = message(target, "较早收件箱邮件", "第一封", false);
+        var latestInSent = message(target, "最新一封来自已发送", "第二封", false);
+        var higherUid = message(target, "UID 较大但更早", "第三封", false);
+        var now = java.time.Instant.now();
+        inboxHistory.setSentDate(java.util.Date.from(now.minusSeconds(300)));
+        latestInSent.setSentDate(java.util.Date.from(now.minusSeconds(100)));
+        higherUid.setSentDate(java.util.Date.from(now.minusSeconds(200)));
+        appendFolder(target, "INBOX", false, inboxHistory);
+        appendFolder(target, "Sent", true, latestInSent, higherUid);
+        String id = require("POST", "/mailbox/accounts", Map.of("provider", "alibaba", "email", target,
+                "credential", SECRET, "includeHistory", true, "syncAllFolders", true), 201).path("id").asString();
+        String neighborId = require("POST", "/mailbox/accounts", account("alibaba", neighbor, SECRET), 201).path("id").asString();
+        send(neighborUser, neighbor, "其他邮箱历史", "保留这封", false);
+        String account = "/mailbox/accounts/" + id;
+        String history = "/mailbox/messages?accountId=" + id;
+        until(() -> total(target) == 3 && total(neighbor) == 1);
+
+        require("DELETE", account + "/messages", null, 204);
+        assertThat(total(target)).isZero();
+        assertThat(total(neighbor)).isEqualTo(1);
+        try (var store = folderFixtureStore(target)) {
+            Folder inbox = store.getFolder("INBOX");
+            Folder sent = store.getFolder("Sent");
+            inbox.open(Folder.READ_ONLY);
+            assertThat(inbox.getMessageCount()).isEqualTo(1);
+            inbox.close(false);
+            sent.open(Folder.READ_ONLY);
+            assertThat(sent.getMessageCount()).isEqualTo(2);
+            sent.close(false);
+        }
+
+        require("POST", account + "/backfill/latest", null, 202);
+        until(() -> mailboxAccount(id).path("backfillState").asString().equals("complete"));
+        assertThat(mailboxAccount(id).path("enabled").asBoolean()).isFalse();
+        var latestOnly = require("GET", history, null, 200);
+        assertThat(latestOnly.path("total").asInt()).isEqualTo(1);
+        assertThat(latestOnly.path("items").get(0).path("subject").asString()).isEqualTo("最新一封来自已发送");
+        assertThat(latestOnly.path("items").get(0).path("remoteFolder").asString()).isEqualTo("Sent");
+        require("POST", account + "/backfill/latest", null, 202);
+        until(() -> mailboxAccount(id).path("backfillState").asString().equals("complete"));
+        assertThat(total(target)).isEqualTo(1);
+
+        require("DELETE", account + "/messages", null, 204);
+        require("PATCH", account, Map.of("enabled", true), 200);
+        send(targetUser, target, "清空后新邮件", "清空后正常监听", false);
+        until(() -> total(target) == 1);
+        assertThat(require("GET", history, null, 200).path("items").get(0).path("subject").asString()).isEqualTo("清空后新邮件");
+
+        require("POST", "/mailbox/accounts/batch-remove", Map.of("ids", List.of(id, UUID.randomUUID().toString())), 404);
+        assertThat(mailboxAccount(id).path("id").asString()).isEqualTo(id);
+        require("POST", "/mailbox/accounts/batch-remove", Map.of("ids", List.of(id, neighborId)), 204);
+        assertThat(require("GET", "/mailbox", null, 200).path("accounts").valueStream().map(item -> item.path("id").asString()).toList())
+                .doesNotContain(id, neighborId);
+        assertThat(total(target)).isEqualTo(1);
+        assertThat(total(neighbor)).isEqualTo(1);
+        System.out.println("PASS: local-only clean-up, newest arrival across folders, deduplicated backfill, and atomic bulk account removal.");
+    }
+
+    private void verifyIcloudPolling() throws Exception {
+        verifyIcloudAccount("workbench-local-part@icloud.com", "workbench-local-part");
+        verifyIcloudAccount("workbench-full-address@icloud.com", "workbench-full-address@icloud.com");
+        System.out.println("PASS: iCloud mailbox name and full-address fallback over TLS, saved credentials, and inbox sync.");
+    }
+
+    private void verifyIcloudAccount(String address, String login) throws Exception {
+        String appPassword = "aaaa-bbbb-cccc-dddd";
+        var inbox = first.setUser(address, login, appPassword);
+        send(inbox, address, "iCloud 验证码", "验证码 649815", false);
+        var added = require("POST", "/mailbox/accounts", Map.of("provider", "icloud", "email", address,
+                "credential", appPassword, "includeHistory", true, "syncAllFolders", false, "watchSpam", false), 201);
+        String id = added.path("id").asString();
+        assertThat(added.path("provider").asString()).isEqualTo("icloud");
+        assertThat(added.path("email").asString()).isEqualTo(address);
+        require("POST", "/mailbox/accounts/" + id + "/test", null, 200);
+        require("POST", "/mailbox/refresh", null, 202);
+        until(() -> total(address) == 1);
+        assertThat(require("GET", "/mailbox?accountId=" + id, null, 200)
+                .path("latestCode").path("code").asString()).isEqualTo("649815");
+
+        if (login.equals(address)) {
+            String alias = "workbench-forwarded-fixture@private.icloud.com";
+            registerFixtureAlias(id, alias);
+            var forwarded = message(alias, "iCloud 别名转发", "验证码 619873", false);
+            forwarded.setHeader("Delivered-To", address);
+            inbox.deliver(forwarded);
+            require("POST", "/mailbox/refresh", null, 202);
+            until(() -> total(alias) == 1);
+            var latest = require("GET", "/mailbox?accountId=" + id, null, 200).path("latestCode");
+            assertThat(latest.path("recipient").asString()).isEqualTo(alias);
+            assertThat(latest.path("hiddenRecipient").asString()).isEqualTo(alias);
+            assertThat(latest.path("code").asString()).isEqualTo("619873");
+        }
     }
 
     private void verifyFolderBackfill(String alphaId) throws Exception {
@@ -465,7 +566,12 @@ class MailboxConsoleIT {
         try {
             while (!process.waitFor(200, TimeUnit.MILLISECONDS)) {
                 if (!sent && Files.exists(arrivalTrigger)) {
-                    send(lateArrival, lateMailbox, "实时到达的邮件", "测试账号置顶和新邮件标记", false);
+                    String id = jdbc.queryForObject("SELECT id FROM mailbox_account WHERE email = ?", String.class, lateMailbox);
+                    String alias = "workbench-browser-fixture@private.icloud.com";
+                    registerFixtureAlias(id, alias);
+                    var forwarded = message(alias, "实时到达的邮件", "测试账号置顶和新邮件标记", false);
+                    forwarded.setHeader("Delivered-To", lateMailbox);
+                    lateArrival.deliver(forwarded);
                     sent = true;
                 }
                 if (System.nanoTime() >= deadline) throw new IllegalStateException("Mailbox browser check timed out");
@@ -477,6 +583,20 @@ class MailboxConsoleIT {
         assertThat(process.exitValue()).as("Browser output: %s", output).isZero();
         assertThat(sent).isTrue();
         System.out.print(output);
+    }
+
+    private void registerFixtureAlias(String mailboxId, String alias) {
+        String job = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO mailbox_hme_job (id, owner_id, mailbox_id, apple_identity, region, label,
+                    requested_count, completed_count, state)
+                SELECT ?, owner_id, id, '91001', 'global', 'forwarding fixture', 1, 1, 'complete'
+                FROM mailbox_account WHERE id = ?
+                """, job, mailboxId);
+        jdbc.update("""
+                INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id)
+                SELECT owner_id, ?, id, ? FROM mailbox_account WHERE id = ?
+                """, alias, job, mailboxId);
     }
 
     private static Map<String, Object> account(String provider, String email, String secret) {

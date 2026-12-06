@@ -16,6 +16,7 @@ import com.privatespace.modules.mailbox.entity.MailboxAccountEntity;
 import com.privatespace.modules.mailbox.entity.MailboxMessageSummary;
 import com.privatespace.modules.mailbox.mapper.MailboxMapper;
 import com.privatespace.modules.mailbox.service.MailboxService;
+import com.privatespace.modules.mailbox.service.MailboxHmeService;
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.MessagingException;
@@ -41,14 +42,16 @@ public class MailboxServiceImpl implements MailboxService {
     private final MailImapGateway imap;
     private final MailCredentialCipher cipher;
     private final MailboxPoller poller;
+    private final MailboxHmeService hme;
     private final TransactionTemplate transactions;
 
-    MailboxServiceImpl(MailboxMapper mapper, MailImapGateway imap, MailCredentialCipher cipher, MailboxPoller poller,
+    MailboxServiceImpl(MailboxMapper mapper, MailImapGateway imap, MailCredentialCipher cipher, MailboxPoller poller, MailboxHmeService hme,
                        PlatformTransactionManager manager) {
         this.mapper = mapper;
         this.imap = imap;
         this.cipher = cipher;
         this.poller = poller;
+        this.hme = hme;
         transactions = new TransactionTemplate(manager);
     }
 
@@ -72,7 +75,7 @@ public class MailboxServiceImpl implements MailboxService {
         var latestArrival = arrivals.isEmpty() ? null : mapper.summary(owner, Long.parseLong(arrivals.get(0).messageId()));
         return new StatusResponse(listening, focusedAccountId, cipher.ready(),
                 accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected),
-                arrivals, message(latestMessage, filter), message(latestArrival, null), selectedOnly, selectedIds);
+                arrivals, message(latestMessage, filter), message(latestArrival, null), selectedOnly, selectedIds, hme.available());
     }
 
     @Override
@@ -97,7 +100,7 @@ public class MailboxServiceImpl implements MailboxService {
         var account = new MailboxAccountEntity(id, owner, provider.id(), email, aliases,
                 cipher.encrypt(owner, id, provider.id(), email, credential), true, 1, baseline.uidValidity(),
                 baseline.lastUid(), null, null, watchSpam, spam.path(), spam.validity(), spam.uid(), spam.error(),
-                syncAllFolders, includeHistory, null, null, null, null, false);
+                syncAllFolders, includeHistory, null, null, null, null, false, false, null);
         try {
             transactions.executeWithoutResult(status -> {
                 mapper.ensureMonitor(owner, true);
@@ -180,22 +183,42 @@ public class MailboxServiceImpl implements MailboxService {
 
     @Override
     public void remove(int owner, String id) {
+        removeAccounts(owner, List.of(id));
+    }
+
+    @Override
+    public void removeAccounts(int owner, List<String> ids) {
+        List<String> selected = ids.stream().distinct().sorted().toList();
         transactions.executeWithoutResult(status -> {
             var monitor = mapper.lockMonitor(owner);
-            if (mapper.removeAccount(owner, id) == 0) throw accountMissing();
+            if (mapper.removeAccounts(owner, selected) != selected.size()) throw accountMissing();
             if (monitor != null && monitor.selectedOnly()) stopWhenSelectionEmpty(owner);
+        });
+        selected.forEach(poller::invalidate);
+    }
+
+    @Override
+    public void clearLocalMessages(int owner, String id) {
+        transactions.executeWithoutResult(status -> {
+            if (mapper.lockAccount(owner, id) == null) throw accountMissing();
+            mapper.markLocalCleared(owner, id);
+            mapper.clearBackfillPlan(id);
+            mapper.clearLocalMessages(owner, id);
         });
         poller.invalidate(id);
     }
 
     @Override
-    public void backfill(int owner, String id) {
+    public void backfill(int owner, String id, boolean latest) {
         if (!cipher.ready()) throw MailCredentialCipher.unavailable();
         boolean started = Boolean.TRUE.equals(transactions.execute(status -> {
             var account = mapper.lockAccount(owner, id);
             if (account == null) throw accountMissing();
-            if (account.backfilling()) return false;
-            mapper.startBackfill(owner, id);
+            if (account.backfilling()) {
+                if (account.backfillLatest() != latest) requireBackfillStopped(account);
+                return false;
+            }
+            mapper.startBackfill(owner, id, latest);
             mapper.clearBackfillPlan(id);
             return true;
         }));
@@ -285,7 +308,8 @@ public class MailboxServiceImpl implements MailboxService {
         var entity = mapper.detail(owner, id);
         if (entity == null) throw new ApiException(404, "MAIL_NOT_FOUND", "邮件不存在。");
         var message = message(new MailboxMessageSummary(entity.id(), entity.receivedAt(), entity.sender(),
-                entity.subject(), entity.recipient(), entity.recipients(), entity.code(), entity.sourceFolder(), entity.remoteFolder()), null);
+                entity.subject(), entity.recipient(), entity.recipients(), entity.code(), entity.sourceFolder(),
+                entity.remoteFolder(), entity.hiddenRecipient()), null);
         byte[] savedMime = entity.rawMessage();
         String raw = savedMime == null ? null : new String(savedMime, StandardCharsets.UTF_8);
         String bodyHtml = null;
@@ -364,7 +388,7 @@ public class MailboxServiceImpl implements MailboxService {
         return new AccountResponse(account.id(), account.provider(), account.email(), account.aliases().lines().toList(),
                 account.enabled(), instant(account.lastCheckedAt()), account.connectionError(), account.watchSpam(),
                 account.watchSpam() && account.spamFolder() != null && account.spamError() == null, account.spamError(),
-                account.syncAllFolders(), account.folderDiscoveryError(), account.backfillState(), account.backfillError());
+                account.syncAllFolders(), account.folderDiscoveryError(), account.backfillState(), account.backfillError(), account.backfillLatest());
     }
 
     private static void requireBackfillStopped(MailboxAccountEntity account) {
@@ -387,7 +411,7 @@ public class MailboxServiceImpl implements MailboxService {
         if (summary == null) return null;
         return new MessageResponse(Long.toString(summary.id()), instant(summary.receivedAt()), summary.sender(), summary.subject(),
                 filter != null ? filter : summary.recipient(), summary.recipients().lines().toList(), summary.code(),
-                summary.sourceFolder(), summary.remoteFolder());
+                summary.sourceFolder(), summary.remoteFolder(), summary.hiddenRecipient());
     }
 
     private static Instant instant(LocalDateTime value) {

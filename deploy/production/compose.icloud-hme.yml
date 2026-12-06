@@ -1,0 +1,42 @@
+services:
+  backend:
+    environment:
+      PRIVATE_SPACE_HME_GENERATOR_URL: http://icloud-generator:8097
+    secrets:
+      - source: hme_generator_token
+        target: PRIVATE_SPACE_HME_GENERATOR_TOKEN
+      - source: hme_encryption_key
+        target: PRIVATE_SPACE_HME_ENCRYPTION_KEY
+    networks:
+      - hme_private
+
+  icloud-generator:
+    build:
+      context: ../icloud-generator
+    image: workbench-icloud-generator:${WORKBENCH_VERSION:?Set WORKBENCH_VERSION in .env}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    secrets:
+      - hme_generator_token
+    networks:
+      - hme_private
+      - hme_egress
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+
+secrets:
+  hme_generator_token:
+    file: ${PRIVATE_SPACE_HME_GENERATOR_TOKEN_FILE:?Set PRIVATE_SPACE_HME_GENERATOR_TOKEN_FILE}
+  hme_encryption_key:
+    file: ${PRIVATE_SPACE_HME_ENCRYPTION_KEY_FILE:?Set PRIVATE_SPACE_HME_ENCRYPTION_KEY_FILE}
+
+networks:
+  hme_private:
+    internal: true
+  hme_egress:

@@ -35,7 +35,7 @@ public final class MailboxDtos {
     public record AccountResponse(String id, String provider, String email, List<String> aliases,
                                   boolean enabled, Instant lastCheckedAt, String connectionError,
                                   boolean watchSpam, boolean spamReady, String spamError, boolean syncAllFolders, String folderDiscoveryError,
-                                  String backfillState, String backfillError) {}
+                                  String backfillState, String backfillError, boolean backfillLatest) {}
 
     public record FolderResponse(String path, String source, String error) {}
 
@@ -47,15 +47,17 @@ public final class MailboxDtos {
 
     public record SeenArrivalRequest(@NotNull @Positive Long messageId) {}
 
+    public record RemoveAccountsRequest(@NotNull @Size(min = 1, max = 1000) List<@NotBlank @Size(max = 36) String> ids) {}
+
     public record NewArrival(String accountId, String messageId) {}
 
     public record StatusResponse(boolean listening, String focusedAccountId, boolean credentialStorageReady, List<AccountResponse> accounts,
                                  MessageResponse latestCode, MessageResponse latestUnfilteredCode, List<FolderResponse> folders,
                                  List<NewArrival> newArrivals, MessageResponse latestMessage, MessageResponse latestArrival,
-                                 boolean selectedOnly, List<String> selectedAccountIds) {}
+                                 boolean selectedOnly, List<String> selectedAccountIds, boolean hideMyEmailAvailable) {}
 
     public record MessageResponse(String id, Instant receivedAt, String sender, String subject, String recipient,
-                                  List<String> recipients, String code, String sourceFolder, String remoteFolder) {}
+                                  List<String> recipients, String code, String sourceFolder, String remoteFolder, String hiddenRecipient) {}
 
     public record HistoryResponse(int page, int pageSize, long total, List<MessageResponse> items) {}
 

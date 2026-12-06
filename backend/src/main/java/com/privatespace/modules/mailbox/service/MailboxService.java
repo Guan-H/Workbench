@@ -7,6 +7,8 @@ import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.UpdateRequest;
 
+import java.util.List;
+
 public interface MailboxService {
     StatusResponse status(int owner, String accountId, String recipient);
     AccountResponse add(int owner, CreateRequest request);
@@ -15,7 +17,9 @@ public interface MailboxService {
     AccountResponse setEnabled(int owner, String id, boolean enabled);
     void markArrivalSeen(int owner, String id, long messageId);
     void remove(int owner, String id);
-    void backfill(int owner, String id);
+    void removeAccounts(int owner, List<String> ids);
+    void clearLocalMessages(int owner, String id);
+    void backfill(int owner, String id, boolean latest);
     void setListening(int owner, boolean listening, String accountId, boolean resumeScope);
     void setAccountListening(int owner, String id, boolean listening);
     void refresh(int owner);

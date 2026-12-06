@@ -1,0 +1,33 @@
+package com.privatespace.modules.mailbox.dto;
+
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+
+import java.time.Instant;
+import java.util.List;
+
+public final class MailboxHmeDtos {
+    private MailboxHmeDtos() {}
+
+    public record ConnectRequest(@NotBlank @Size(max = 36) String mailboxId,
+                                 @NotBlank @Pattern(regexp = "global|china") String region,
+                                 @NotBlank @Size(max = 16384) String cookie) {
+        @Override
+        public String toString() {
+            return "ConnectRequest[Apple session redacted]";
+        }
+    }
+
+    public record GenerateRequest(@NotBlank @Size(max = 64) String label, @Min(1) @Max(20) int count) {}
+
+    public record Job(String id, String label, int requestedCount, int completedCount, String state,
+                      String error, Instant nextAttemptAt) {}
+
+    public record Alias(String address, String mailboxId, Instant createdAt) {}
+
+    public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
+                         Job latestJob, List<Alias> addresses, int page, int total) {}
+}

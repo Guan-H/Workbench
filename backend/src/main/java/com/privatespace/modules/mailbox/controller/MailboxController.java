@@ -9,6 +9,7 @@ import com.privatespace.modules.mailbox.dto.MailboxDtos.EnabledRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.MonitorRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.SeenArrivalRequest;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.RemoveAccountsRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.StatusResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.UpdateRequest;
 import com.privatespace.modules.mailbox.service.MailboxService;
@@ -80,10 +81,28 @@ public class MailboxController {
         mailbox.remove(owner(principal), id);
     }
 
+    @PostMapping("/accounts/batch-remove")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void removeAccounts(Principal principal, @Valid @RequestBody RemoveAccountsRequest request) {
+        mailbox.removeAccounts(owner(principal), request.ids());
+    }
+
+    @DeleteMapping("/accounts/{id}/messages")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void clearLocalMessages(Principal principal, @PathVariable String id) {
+        mailbox.clearLocalMessages(owner(principal), id);
+    }
+
     @PostMapping("/accounts/{id}/backfill")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public void backfill(Principal principal, @PathVariable String id) {
-        mailbox.backfill(owner(principal), id);
+        mailbox.backfill(owner(principal), id, false);
+    }
+
+    @PostMapping("/accounts/{id}/backfill/latest")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void backfillLatest(Principal principal, @PathVariable String id) {
+        mailbox.backfill(owner(principal), id, true);
     }
 
     @PutMapping("/monitor")

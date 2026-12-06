@@ -21,8 +21,16 @@ public interface MailboxMapper {
     String ACCOUNT_FIELDS = "id, owner_id, provider, email, aliases, credential, enabled, revision,"
             + " uid_validity, last_uid, last_checked_at, connection_error,"
             + " watch_spam, spam_folder, spam_uid_validity, spam_last_uid, spam_error,"
-            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error, created_at, monitor_selected";
-    String MESSAGE_FIELDS = "m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder, m.remote_folder";
+            + " sync_all_folders, include_folder_history, folder_discovery_error, backfill_state, backfill_error, created_at, monitor_selected,"
+            + " backfill_latest, local_cleared_at";
+    String MESSAGE_FIELDS = """
+            m.id, m.received_at, m.sender, m.subject, m.recipient, m.recipients, m.code, m.source_folder, m.remote_folder,
+            (SELECT h.address FROM mailbox_hme_address h
+             JOIN mailbox_message_recipient r ON r.owner_id = h.owner_id AND r.message_id = m.id
+                 AND r.address = CONVERT(h.address USING utf8mb4) COLLATE utf8mb4_bin
+             WHERE h.owner_id = m.owner_id AND h.mailbox_id = m.mailbox_id
+             ORDER BY (r.address = m.recipient) DESC, h.address LIMIT 1) AS hidden_recipient
+            """;
     String MESSAGE_FILTER = """
             <if test="accountId != null">AND m.mailbox_id = #{accountId}</if>
             <if test="address != null">
@@ -130,10 +138,10 @@ public interface MailboxMapper {
 
     @Update("""
             UPDATE mailbox_account SET sync_all_folders = TRUE, include_folder_history = TRUE, watch_spam = TRUE,
-                enabled = FALSE, backfill_state = 'running', backfill_error = NULL, revision = revision + 1
+                enabled = FALSE, backfill_state = 'running', backfill_error = NULL, backfill_latest = #{latest}, revision = revision + 1
             WHERE owner_id = #{owner} AND id = #{id}
             """)
-    void startBackfill(int owner, String id);
+    void startBackfill(int owner, String id, boolean latest);
 
     @Delete("DELETE FROM mailbox_backfill_folder WHERE mailbox_id = #{id}")
     void clearBackfillPlan(String id);
@@ -190,8 +198,23 @@ public interface MailboxMapper {
             """)
     int setEnabled(int owner, String id, boolean enabled);
 
-    @Delete("DELETE FROM mailbox_account WHERE owner_id = #{owner} AND id = #{id}")
-    int removeAccount(int owner, String id);
+    @Delete("""
+            <script>
+            DELETE FROM mailbox_account WHERE owner_id = #{owner} AND id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    int removeAccounts(int owner, List<String> ids);
+
+    @Update("""
+            UPDATE mailbox_account SET local_cleared_at = UTC_TIMESTAMP(), revision = revision + 1,
+                backfill_state = NULL, backfill_error = NULL, backfill_latest = FALSE
+            WHERE owner_id = #{owner} AND id = #{id}
+            """)
+    void markLocalCleared(int owner, String id);
+
+    @Delete("DELETE FROM mailbox_message WHERE owner_id = #{owner} AND mailbox_id = #{id}")
+    void clearLocalMessages(int owner, String id);
 
     @Update("""
             UPDATE mailbox_account SET uid_validity = #{validity}, last_uid = #{uid},

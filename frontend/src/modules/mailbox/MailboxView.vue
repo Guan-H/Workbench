@@ -8,6 +8,8 @@ import ConfirmDialog from '../../shared/ConfirmDialog.vue'
 import ContentLoading from '../../shared/ContentLoading.vue'
 import MailboxAccountDialog from './MailboxAccountDialog.vue'
 import MailboxBatchAccountDialog from './MailboxBatchAccountDialog.vue'
+import MailboxHmeDialog from './MailboxHmeDialog.vue'
+import MailboxHiddenRecipient from './MailboxHiddenRecipient.vue'
 import MailboxMessageDialog from './MailboxMessageDialog.vue'
 import MailboxProviderIcon from './MailboxProviderIcon.vue'
 import { mailboxApi, mailboxError, mailFolderLabel, providers, type MailboxAccount, type MailboxStatus, type MailHistory, type MailProvider, type MailSummary } from './mailbox-api'
@@ -22,6 +24,7 @@ const errors: Record<string, string> = {
   MAIL_SPAM_UNAVAILABLE: '邮箱未通过 IMAP 提供垃圾邮件文件夹。',
   MAIL_FOLDER_PATH_TOO_LONG: '邮箱有路径过长的文件夹，其余文件夹仍会同步。',
   MAIL_BACKFILL_UID_CHANGED: '邮箱文件夹重新分配了邮件编号，可重新补收。',
+  MAIL_BACKFILL_LATEST_CHANGED: '邮箱内最新邮件已变化，请重新补收。',
 }
 const format = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
@@ -54,7 +57,13 @@ const monitorBusy = ref(false)
 const accountBusy = ref<string>()
 const accountDialog = ref<{ account?: MailboxAccount }>()
 const batchAccountDialog = ref(false)
+const hiddenMailDialog = ref(false)
+const knownHiddenAddresses = ref(new Set<string>())
 const deleting = ref<MailboxAccount>()
+const clearing = ref<MailboxAccount>()
+const batchSelecting = ref(false)
+const selectedForRemoval = ref<string[]>([])
+const bulkConfirmation = ref<{ ids: string[]; step: 1 | 2 }>()
 const message = ref<MailSummary>()
 const notice = ref<Notice>()
 const sound = ref(false)
@@ -65,6 +74,8 @@ let request: AbortController | undefined
 let newestCodeId: string | undefined
 let messageTrigger: HTMLElement | undefined
 let live = true
+let hiddenDirectoryRequest: AbortController | undefined
+let hiddenDirectoryLoadedAt = 0
 
 const addresses = computed(() => Array.from(new Set([
   ...(selectedAccount.value ? [selectedAccount.value] : status.value?.accounts ?? [])
@@ -76,6 +87,7 @@ const pages = computed(() => Math.max(1, Math.ceil(total.value / (history.value?
 const selectionLoaded = computed(() => loadedAccountId.value === selectedAccountId.value && loadedRecipient.value === recipient.value)
 const latest = computed(() => selectionLoaded.value ? status.value?.latestCode : undefined)
 const recentMessage = computed(() => selectionLoaded.value ? status.value?.latestMessage : undefined)
+const recentHiddenRecipient = computed(() => recentMessage.value ? hiddenRecipientFor(recentMessage.value) : null)
 const selectedAccount = computed(() => status.value?.accounts.find(account => account.id === selectedAccountId.value))
 const selectedFolder = computed(() => status.value?.folders?.find(folder => folder.path === historyFolder.value))
 const selectedMonitorIds = computed(() => new Set(status.value?.selectedAccountIds ?? []))
@@ -103,6 +115,9 @@ const visibleAccounts = computed(() => {
   const offset = (accountPage.value - 1) * accountPageSize.value
   return matchingAccounts.value.slice(offset, offset + accountPageSize.value)
 })
+const selectedRemovalIds = computed(() => new Set(selectedForRemoval.value))
+const allVisibleForRemoval = computed(() => visibleAccounts.value.length > 0
+  && visibleAccounts.value.every(account => selectedRemovalIds.value.has(account.id)))
 const accountFilters = [accountQuery, accountProvider, accountPageSize] as const
 watch(accountFilters, () => { accountPage.value = 1 })
 watch(accountPages, pages => { accountPage.value = Math.min(accountPage.value, pages) })
@@ -130,7 +145,7 @@ function listensTo(account: MailboxAccount) {
 }
 
 function accountState(account: MailboxAccount) {
-  if (account.backfillState === 'running') return { label: '历史补收中', color: 'processing' }
+  if (account.backfillState === 'running') return { label: account.backfillLatest ? '补收最新一封中' : '历史补收中', color: 'processing' }
   if (!account.enabled && account.backfillState === 'failed') return { label: '补收失败 · 监听已停止', color: 'error' }
   if (!account.enabled) return { label: '账号已暂停' }
   if (!status.value?.listening) return { label: '监听已停止' }
@@ -161,6 +176,10 @@ async function load(replace = false) {
     const selectedListeningStarted = nextStatus.listening && nextStatus.selectedOnly
       && (!status.value?.listening || nextSelection.some(id => !previousSelection.includes(id)))
     status.value = nextStatus
+    if (selectedForRemoval.value.length) {
+      const availableIds = new Set(nextStatus.accounts.map(account => account.id))
+      selectedForRemoval.value = selectedForRemoval.value.filter(id => availableIds.has(id))
+    }
     if (selectedListeningStarted) {
       accountPage.value = 1
       if (accountsList.value) accountsList.value.scrollTop = 0
@@ -178,6 +197,8 @@ async function load(replace = false) {
     history.value = nextPage
     loadedAccountId.value = accountId
     loadedRecipient.value = address
+    if (nextStatus.hideMyEmailAvailable && [nextStatus.latestMessage, ...nextPage.items]
+      .some(item => item && item.hiddenRecipient === undefined)) void refreshHiddenDirectory()
     if (page.value > pages.value) page.value = pages.value
   } catch (cause) {
     if (!current.signal.aborted) loadError.value = mailboxError(cause)
@@ -202,6 +223,7 @@ onBeforeUnmount(() => {
   live = false
   desktopLayout.removeEventListener('change', updateAccountPageSize)
   request?.abort()
+  hiddenDirectoryRequest?.abort()
   window.clearInterval(interval)
   window.clearTimeout(notificationTimer)
   void audio?.close()
@@ -214,6 +236,33 @@ function updateAccountPageSize(event: MediaQueryListEvent) {
 
 function refreshVisible() {
   if (!document.hidden) void load(true)
+}
+
+async function refreshHiddenDirectory() {
+  if (hiddenDirectoryRequest || Date.now() - hiddenDirectoryLoadedAt < 15000) return
+  const current = new AbortController()
+  hiddenDirectoryRequest = current
+  hiddenDirectoryLoadedAt = Date.now()
+  try {
+    const first = await mailboxApi.hiddenStatus(1, current.signal)
+    const directory = new Set(first.addresses.map(item => item.address))
+    const pageSize = first.addresses.length
+    const pages = pageSize ? Math.ceil(first.total / pageSize) : 0
+    for (let page = 2; page <= pages; page++) {
+      const result = await mailboxApi.hiddenStatus(page, current.signal)
+      for (const item of result.addresses) directory.add(item.address)
+    }
+    if (!current.signal.aborted) knownHiddenAddresses.value = directory
+  } catch {
+    // Existing messages can still be viewed if the alias directory is temporarily unavailable.
+  } finally {
+    hiddenDirectoryRequest = undefined
+  }
+}
+
+function hiddenRecipientFor(item: MailSummary) {
+  if (item.hiddenRecipient !== undefined) return item.hiddenRecipient
+  return knownHiddenAddresses.value.has(item.recipient) ? item.recipient : null
 }
 
 watch([page, selectedAccountId, recipient, historyFolder], () => {
@@ -258,7 +307,7 @@ async function acknowledgeArrival(accountId: string, messageId: string) {
 
 function openMail(item: MailSummary) {
   messageTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-  message.value = item
+  message.value = { ...item, hiddenRecipient: hiddenRecipientFor(item) }
   const arrival = status.value?.newArrivals.find(entry => entry.messageId === item.id)
   if (arrival) void acknowledgeArrival(arrival.accountId, item.id)
 }
@@ -334,7 +383,7 @@ async function refreshNow() {
   }
 }
 
-async function accountAction(account: MailboxAccount, operation: 'test' | 'toggle' | 'backfill' | 'remove') {
+async function accountAction(account: MailboxAccount, operation: 'test' | 'toggle' | 'backfill' | 'latest' | 'clear' | 'remove') {
   if (accountBusy.value) return
   accountBusy.value = account.id
   try {
@@ -344,11 +393,15 @@ async function accountAction(account: MailboxAccount, operation: 'test' | 'toggl
     } else if (operation === 'toggle') {
       await mailboxApi.enable(account.id, !account.enabled)
       notify(account.enabled ? '已暂停该账号' : '已恢复该账号')
-    } else if (operation === 'backfill') {
-      await mailboxApi.backfill(account.id)
+    } else if (operation === 'backfill' || operation === 'latest') {
+      const latest = operation === 'latest'
+      await (latest ? mailboxApi.backfillLatest(account.id) : mailboxApi.backfill(account.id))
       setSelection(account.id)
       historyFolder.value = ''
-      notify('已启动历史补收，完成后自动停止监听')
+      notify(latest ? '正在补收最新一封，完成后保持停止监听' : '已启动历史补收，完成后自动停止监听')
+    } else if (operation === 'clear') {
+      await mailboxApi.clearLocalMessages(account.id)
+      notify('已清空工作台保存的邮件')
     } else {
       await mailboxApi.remove(account.id)
       notify('已移除账号，历史邮件已保留')
@@ -371,6 +424,60 @@ function confirmRemove(accepted: boolean) {
   const account = deleting.value
   deleting.value = undefined
   if (accepted && account) void accountAction(account, 'remove')
+}
+
+function confirmClear(accepted: boolean) {
+  const account = clearing.value
+  clearing.value = undefined
+  if (accepted && account) void accountAction(account, 'clear')
+}
+
+function toggleBatchSelecting() {
+  batchSelecting.value = !batchSelecting.value
+  selectedForRemoval.value = []
+}
+
+function changeRemovalSelection(ids: string[], selected: boolean) {
+  const updated = new Set(selectedForRemoval.value)
+  for (const id of ids) {
+    if (selected) updated.add(id)
+    else updated.delete(id)
+  }
+  if (updated.size > 1000) {
+    notify('一次最多移除 1000 个邮箱账号。', 'error')
+    return
+  }
+  selectedForRemoval.value = [...updated]
+}
+
+function selectAccountCard(id: string) {
+  if (batchSelecting.value) changeRemovalSelection([id], !selectedRemovalIds.value.has(id))
+  else viewAccount(id)
+}
+
+async function confirmBatchRemoval(accepted: boolean) {
+  const confirmation = bulkConfirmation.value
+  if (!confirmation || !accepted) {
+    bulkConfirmation.value = undefined
+    return
+  }
+  if (confirmation.step === 1) {
+    bulkConfirmation.value = { ...confirmation, step: 2 }
+    return
+  }
+  bulkConfirmation.value = undefined
+  if (accountBusy.value) return
+  accountBusy.value = 'batch-remove'
+  try {
+    await mailboxApi.removeAccounts(confirmation.ids)
+    notify(`已移除 ${confirmation.ids.length} 个邮箱账号，历史邮件已保留`)
+    toggleBatchSelecting()
+  } catch (cause) {
+    notify(mailboxError(cause), 'error')
+  } finally {
+    accountBusy.value = undefined
+    await load(true)
+  }
 }
 
 async function copy(value: string, type: '验证码' | '链接' | '邮箱地址') {
@@ -487,6 +594,7 @@ function playTone() {
               <span v-if="arrivalMessageIds.has(recentMessage.id)" class="mail-account-new" aria-label="新邮件">New</span>
             </span>
             <span class="mail-recent-sender" :title="recentMessage.sender">{{ recentMessage.sender || '未知发件人' }}</span>
+            <MailboxHiddenRecipient v-if="recentHiddenRecipient" :address="recentHiddenRecipient" />
           </span>
           <time :datetime="recentMessage.receivedAt" :title="formatTime(recentMessage.receivedAt)">{{ compactTime(recentMessage.receivedAt) }}</time>
           <ChevronRight :size="17" aria-hidden="true" />
@@ -530,7 +638,7 @@ function playTone() {
             {{ errors[selectedAccount.folderDiscoveryError] ?? '暂时无法列出全部文件夹。' }}
           </p>
           <p v-if="selectedAccount.backfillError && !selectedAccount.enabled" class="mail-account-error">
-            历史补收 · {{ selectedAccount.backfillError === 'MAIL_FOLDER_PATH_TOO_LONG' ? '邮箱有路径过长的文件夹，无法完整补收。'
+            {{ selectedAccount.backfillLatest ? '补收最新一封' : '历史补收' }} · {{ selectedAccount.backfillError === 'MAIL_FOLDER_PATH_TOO_LONG' ? '邮箱有路径过长的文件夹，无法完整补收。'
               : errors[selectedAccount.backfillError] ?? '暂时无法补收，请重试。' }}
           </p>
           <p v-if="selectedFolder?.error" class="mail-account-error">文件夹 · {{ errors[selectedFolder.error] ?? '暂时无法读取。' }}</p>
@@ -546,7 +654,8 @@ function playTone() {
                 <span class="mail-row-mark"><Mail :size="16" /></span>
                 <span class="mail-row-content">
                   <span class="mail-row-subject"><strong>{{ item.subject || '无主题' }}</strong><span v-if="arrivalMessageIds.has(item.id)" class="mail-account-new" aria-label="新邮件">New</span></span>
-                  <span class="mail-row-sender" :title="`${item.sender} · ${item.recipient}`">{{ item.sender || '未知发件人' }}<template v-if="!recipient"> · {{ item.recipient }}</template></span>
+                  <span class="mail-row-sender" :title="`${item.sender} · ${item.recipient}`">{{ item.sender || '未知发件人' }}<template v-if="!recipient && !hiddenRecipientFor(item)"> · {{ item.recipient }}</template></span>
+                  <MailboxHiddenRecipient v-if="hiddenRecipientFor(item)" :address="hiddenRecipientFor(item)!" />
                 </span>
                 <span class="mail-row-meta">
                   <time :datetime="item.receivedAt" :title="formatTime(item.receivedAt)">{{ compactTime(item.receivedAt) }}</time>
@@ -574,6 +683,9 @@ function playTone() {
             <div class="mail-account-buttons">
               <AButton :disabled="!status?.credentialStorageReady" @click="accountDialog = {}"><Plus :size="15" />添加账号</AButton>
               <AButton :disabled="!status?.credentialStorageReady" @click="batchAccountDialog = true">批量导入</AButton>
+              <AButton v-if="status?.accounts.length" :disabled="!!accountBusy" :aria-pressed="batchSelecting"
+                @click="toggleBatchSelecting">{{ batchSelecting ? '结束多选' : '多选账号' }}</AButton>
+              <AButton v-if="status?.hideMyEmailAvailable" @click="hiddenMailDialog = true">隐藏邮件地址</AButton>
             </div>
           </header>
           <div class="mail-account-filters">
@@ -591,6 +703,15 @@ function playTone() {
               </select>
             </div>
           </div>
+          <div v-if="batchSelecting" class="mail-batch-remove-toolbar">
+            <span>已选 {{ selectedForRemoval.length }} 个</span>
+            <AButton size="small" :disabled="!!accountBusy || !visibleAccounts.length"
+              @click="changeRemovalSelection(visibleAccounts.map(account => account.id), !allVisibleForRemoval)">
+              {{ allVisibleForRemoval ? '取消本页' : '全选本页' }}
+            </AButton>
+            <AButton size="small" danger :disabled="!!accountBusy || !selectedForRemoval.length"
+              @click="bulkConfirmation = { ids: [...selectedForRemoval], step: 1 }">批量移除</AButton>
+          </div>
           <button class="mail-all-addresses" type="button" :aria-pressed="!selectedAccountId && !recipient" @click="setSelection('')">
             <Inbox :size="16" />全部收件地址<ChevronRight :size="15" />
           </button>
@@ -598,11 +719,14 @@ function playTone() {
           <div v-else-if="!matchingAccounts.length" class="mail-empty">没有符合筛选条件的邮箱账号。</div>
           <ul v-else ref="accountsList" class="mail-account-list">
             <li v-for="account in visibleAccounts" :key="account.id" class="mail-account"
-              :class="{ 'is-selected': selectedAccountId === account.id, 'has-new': newArrivals.has(account.id) }" @click="viewAccount(account.id)">
+              :class="{ 'is-selected': batchSelecting ? selectedRemovalIds.has(account.id) : selectedAccountId === account.id, 'has-new': newArrivals.has(account.id) }"
+              @click="selectAccountCard(account.id)">
               <div class="mail-account-title">
+                <input v-if="batchSelecting" type="checkbox" class="mail-account-checkbox" :checked="selectedRemovalIds.has(account.id)"
+                  :disabled="!!accountBusy" :aria-label="`选择 ${account.email}`" @click.stop @change="selectAccountCard(account.id)" />
                 <MailboxProviderIcon :provider="account.provider" />
                 <button class="mail-account-address" type="button" :aria-pressed="selectedAccountId === account.id"
-                  :title="`查看 ${account.email} 的收件记录`" @click.stop="viewAccount(account.id)">
+                  :title="`查看 ${account.email} 的收件记录`" @click.stop="selectAccountCard(account.id)">
                   {{ account.email }}
                 </button>
                 <span v-if="newArrivals.has(account.id)" class="mail-account-new" title="有新邮件">New</span>
@@ -621,8 +745,11 @@ function playTone() {
                       <AMenuItem key="edit" @click="accountDialog = { account }">编辑</AMenuItem>
                       <AMenuItem key="backfill" :disabled="!status.credentialStorageReady || account.backfillState === 'running'"
                         @click="accountAction(account, 'backfill')">补收全部历史邮件</AMenuItem>
+                      <AMenuItem key="latest" :disabled="!status.credentialStorageReady || account.backfillState === 'running'"
+                        @click="accountAction(account, 'latest')">补收最新一封</AMenuItem>
                       <AMenuItem key="toggle" :disabled="account.backfillState === 'running'"
                         @click="accountAction(account, 'toggle')">{{ account.enabled ? '暂停' : '恢复' }}</AMenuItem>
+                      <AMenuItem key="clear" danger @click="clearing = account">清空工作台邮件</AMenuItem>
                       <AMenuItem key="remove" danger @click="deleting = account">移除</AMenuItem>
                     </AMenu>
                   </template>
@@ -655,10 +782,19 @@ function playTone() {
     <MailboxAccountDialog v-if="accountDialog" :account="accountDialog.account" @close="accountDialog = undefined" @saved="accountSaved" />
     <MailboxBatchAccountDialog v-if="batchAccountDialog" :accounts="status?.accounts ?? []"
       @close="batchAccountDialog = false" @finished="load(true)" />
+    <MailboxHmeDialog v-if="hiddenMailDialog" :accounts="status?.accounts ?? []" @close="hiddenMailDialog = false"
+      @filter="item => { hiddenMailDialog = false; setSelection(item.mailboxId, item.address) }" />
     <MailboxMessageDialog v-if="message" :key="message.id" :message="message" :format-time="formatTime"
       @close="closeMail" @copy="copy" />
     <ConfirmDialog v-if="deleting" title="移除邮箱账号" confirm-label="移除"
       :message="`移除 ${deleting.email} 后将停止接收这个账号的新邮件，已收历史会保留。`" @answer="confirmRemove" />
+    <ConfirmDialog v-if="clearing" title="清空工作台邮件" confirm-label="清空"
+      :message="`将删除工作台里 ${clearing.email} 的邮件和验证码记录。原邮箱的邮件会保留，正在进行的补收会结束。`" @answer="confirmClear" />
+    <ConfirmDialog v-if="bulkConfirmation" :key="bulkConfirmation.step"
+      :title="bulkConfirmation.step === 1 ? '确认批量移除' : '再次确认批量移除'"
+      :confirm-label="bulkConfirmation.step === 1 ? '继续' : '确认移除'"
+      :message="bulkConfirmation.step === 1 ? `已选中 ${bulkConfirmation.ids.length} 个邮箱账号。` : `移除后将停止接收这 ${bulkConfirmation.ids.length} 个账号的新邮件，已收历史会保留。`"
+      @answer="confirmBatchRemoval" />
   </section>
 </template>
 
@@ -940,6 +1076,9 @@ function playTone() {
 
 .mail-accounts { grid-area: accounts; }
 .mail-account-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.mail-batch-remove-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 10px 8px; }
+.mail-batch-remove-toolbar > span { margin-inline-end: auto; color: var(--mail-muted); font-size: 12px; }
+.mail-account-checkbox { flex: none; margin: 0 2px 0 0; accent-color: var(--mail-blue); }
 .mail-account-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 30%); gap: 8px; padding: 0 10px 8px; }
 .mail-account-filter { display: grid; gap: 4px; min-width: 0; }
 .mail-account-filter label { color: var(--color-text-muted); font-size: 12px; font-weight: 600; }

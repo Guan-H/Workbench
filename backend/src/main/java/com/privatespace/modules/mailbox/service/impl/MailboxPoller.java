@@ -7,6 +7,7 @@ import com.privatespace.modules.mailbox.entity.MailboxAccountEntity;
 import com.privatespace.modules.mailbox.entity.MailboxBackfillFolder;
 import com.privatespace.modules.mailbox.entity.MailboxFolderCursor;
 import com.privatespace.modules.mailbox.entity.MailboxMonitorEntity;
+import com.privatespace.modules.mailbox.mapper.MailboxHmeMapper;
 import com.privatespace.modules.mailbox.mapper.MailboxMapper;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -39,6 +40,7 @@ final class MailboxPoller {
     private static final Logger LOG = LoggerFactory.getLogger(MailboxPoller.class);
     private static final int BACKFILL_BATCHES_PER_CHECK = 8;
     private final MailboxMapper mapper;
+    private final MailboxHmeMapper hme;
     private final MailImapGateway imap;
     private final MailCredentialCipher cipher;
     private final TransactionTemplate transactions;
@@ -50,9 +52,10 @@ final class MailboxPoller {
         return thread;
     });
 
-    MailboxPoller(MailboxMapper mapper, MailImapGateway imap, MailCredentialCipher cipher,
+    MailboxPoller(MailboxMapper mapper, MailboxHmeMapper hme, MailImapGateway imap, MailCredentialCipher cipher,
                   PlatformTransactionManager manager) {
         this.mapper = mapper;
+        this.hme = hme;
         this.imap = imap;
         this.cipher = cipher;
         transactions = new TransactionTemplate(manager);
@@ -119,6 +122,10 @@ final class MailboxPoller {
     private void checkBackfill(MailboxAccountEntity snapshot) {
         var account = mapper.account(snapshot.ownerId(), snapshot.id());
         if (!currentBackfill(snapshot, account)) return;
+        if (account.backfillLatest()) {
+            backfillLatest(account);
+            return;
+        }
         if (mapper.hasBackfillPlan(account.id()) && mapper.nextBackfillFolder(account.id()) == null) {
             finishBackfill(account, null);
             return;
@@ -134,6 +141,24 @@ final class MailboxPoller {
             }
         }
         if (mapper.nextBackfillFolder(account.id()) == null) finishBackfill(account, null);
+    }
+
+    private void backfillLatest(MailboxAccountEntity account) {
+        var provider = MailProvider.fromId(account.provider());
+        String credential = cipher.decrypt(account.ownerId(), account.id(), account.provider(), account.email(), account.credential());
+        MailImapGateway.LatestMessage latest;
+        try (var session = imap.connect(provider, account.email(), credential)) {
+            latest = session.latest(provider);
+        }
+        transactions.executeWithoutResult(status -> {
+            var current = mapper.lockAccount(account.ownerId(), account.id());
+            if (!currentBackfill(account, current)) return;
+            if (latest != null) {
+                var position = new FolderPosition(latest.folder().path(), latest.uidValidity(), latest.incoming().uid());
+                insert(current, latest.folder().source(), position, latest.incoming(), false);
+            }
+            mapper.finishBackfill(current.ownerId(), current.id(), "complete", null);
+        });
     }
 
     private void planBackfill(MailImapGateway.FolderSession session, MailProvider provider, MailboxAccountEntity account) {
@@ -315,7 +340,7 @@ final class MailboxPoller {
             transactions.executeWithoutResult(status -> {
                 var current = lockCurrent(MailFolder.OTHER, account, monitor);
                 if (current == null || !Objects.equals(before, mapper.folderCursor(current.id(), path))) return;
-                for (var message : batch.messages()) insert(current, MailFolder.OTHER, position, message, announces(current, monitor, message));
+                for (var message : batch.messages()) insertPolled(current, MailFolder.OTHER, position, message, monitor);
                 mapper.markFolderRead(current.id(), path, validity, batch.lastUid());
             });
         } catch (ApiException error) {
@@ -347,7 +372,7 @@ final class MailboxPoller {
             MailboxAccountEntity account = lockCurrent(source, snapshot, state);
             if (account == null || !Objects.equals(position(account, source), position(snapshot, source))) return;
             if (cursor != null) {
-                for (MailImapGateway.Incoming incoming : batch) insert(account, source, cursor, incoming, announces(account, state, incoming));
+                for (MailImapGateway.Incoming incoming : batch) insertPolled(account, source, cursor, incoming, state);
                 if (source == MailFolder.INBOX) {
                     mapper.markRead(account.ownerId(), account.id(), account.revision(), cursor.validity(), cursor.uid());
                 } else {
@@ -375,13 +400,21 @@ final class MailboxPoller {
                 && !incoming.receivedAt().isBefore(account.createdAt().truncatedTo(ChronoUnit.SECONDS).toInstant(ZoneOffset.UTC));
     }
 
+    private void insertPolled(MailboxAccountEntity account, MailFolder source, FolderPosition cursor,
+                              MailImapGateway.Incoming incoming, MailboxMonitorEntity monitor) {
+        if (account.localClearedAt() != null && incoming.receivedAt().isBefore(account.localClearedAt().toInstant(ZoneOffset.UTC))) return;
+        insert(account, source, cursor, incoming, announces(account, monitor, incoming));
+    }
+
     private void insert(MailboxAccountEntity account, MailFolder source, FolderPosition cursor,
                         MailImapGateway.Incoming incoming, boolean newArrival) {
         MailContent.Decoded content = incoming.content();
         Set<String> configured = new HashSet<>(account.aliases().lines().toList());
         configured.add(account.email());
-        String recipient = content.recipients().stream().filter(configured::contains).findFirst()
-                .orElse(content.recipients().get(0));
+        List<String> recipients = content.recipients();
+        List<String> generated = recipients.size() > 1 ? hme.matchRecipients(account.ownerId(), account.id(), recipients) : List.of();
+        String recipient = recipients.stream().filter(generated::contains).findFirst()
+                .orElseGet(() -> recipients.stream().filter(configured::contains).findFirst().orElse(recipients.get(0)));
         mapper.insertMessage(account.ownerId(), account.id(), source.id(), cursor.path(), cursor.validity(), incoming.uid(),
                 LocalDateTime.ofInstant(incoming.receivedAt(), ZoneOffset.UTC), content.sender(), content.subject(),
                 recipient, String.join("\n", content.recipients()), content.code(), content.body(), incoming.raw(),

@@ -2,10 +2,11 @@
 import alibaba from '../../assets/mail-providers/alibaba.png'
 import gmail from '../../assets/mail-providers/gmail.png'
 import qq from '../../assets/mail-providers/qq.png'
+import icloud from '../../assets/mail-providers/icloud.png'
 import type { MailProvider } from './mailbox-api'
 
 withDefaults(defineProps<{ provider: MailProvider; size?: number }>(), { size: 27 })
-const icons = { alibaba, gmail, qq } satisfies Record<MailProvider, string>
+const icons = { alibaba, gmail, qq, icloud } satisfies Record<MailProvider, string>
 </script>
 
 <template>

@@ -1,6 +1,6 @@
 import { api, apiResponse } from '../../shared/api/client'
 
-export type MailProvider = 'alibaba' | 'gmail' | 'qq'
+export type MailProvider = 'alibaba' | 'gmail' | 'qq' | 'icloud'
 type FolderSource = 'inbox' | 'spam' | 'other'
 
 export interface MailboxAccount {
@@ -18,6 +18,7 @@ export interface MailboxAccount {
   folderDiscoveryError: string | null
   backfillState: 'running' | 'complete' | 'failed' | null
   backfillError: string | null
+  backfillLatest?: boolean
 }
 
 export interface MailSummary {
@@ -30,6 +31,7 @@ export interface MailSummary {
   code: string | null
   sourceFolder: FolderSource
   remoteFolder: string
+  hiddenRecipient?: string | null
 }
 
 export interface MailDetail {
@@ -47,6 +49,7 @@ export interface MailboxStatus {
   selectedOnly: boolean
   selectedAccountIds: string[]
   credentialStorageReady: boolean
+  hideMyEmailAvailable: boolean
   accounts: MailboxAccount[]
   latestCode: MailSummary | null
   latestUnfilteredCode: MailSummary | null
@@ -63,10 +66,36 @@ export interface MailHistory {
   pageSize: number
 }
 
+export interface HiddenMailAddress {
+  address: string
+  mailboxId: string
+  createdAt: string
+}
+
+export interface HiddenMailStatus {
+  available: boolean
+  mailboxId: string | null
+  region: 'global' | 'china' | null
+  needsAuth: boolean
+  latestJob: {
+    id: string
+    label: string
+    requestedCount: number
+    completedCount: number
+    state: 'queued' | 'waiting' | 'auth_required' | 'complete' | 'failed'
+    error: string | null
+    nextAttemptAt: string
+  } | null
+  addresses: HiddenMailAddress[]
+  page: number
+  total: number
+}
+
 export const providers = {
   alibaba: { label: '阿里邮箱', credential: '三方客户端安全密码' },
   gmail: { label: 'Gmail', credential: 'Google 应用专用密码' },
   qq: { label: 'QQ 邮箱', credential: 'QQ 邮箱授权码' },
+  icloud: { label: 'iCloud 邮箱', credential: 'Apple App 专用密码' },
 } satisfies Record<MailProvider, { label: string; credential: string }>
 
 export function mailFolderLabel(source: FolderSource, path: string) {
@@ -85,6 +114,12 @@ function query(accountId: string, recipient: string) {
 }
 
 export const mailboxApi = {
+  hiddenStatus: (page: number, signal: AbortSignal) => api<HiddenMailStatus>(`/mailbox/hide-my-email?page=${page}`, { signal }),
+  connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string }) =>
+    apiResponse('/mailbox/hide-my-email/connection', { method: 'PUT', body: JSON.stringify(body) }),
+  generateHidden: (body: { label: string; count: number }) =>
+    apiResponse('/mailbox/hide-my-email/jobs', { method: 'POST', body: JSON.stringify(body) }),
+  retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
   status: (accountId: string, recipient: string, signal: AbortSignal) =>
     api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
   history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal) => {
@@ -102,7 +137,10 @@ export const mailboxApi = {
   enable: (id: string, enabled: boolean) =>
     api<MailboxAccount>(accountPath(id), { method: 'PATCH', body: JSON.stringify({ enabled }) }),
   remove: (id: string) => apiResponse(accountPath(id), { method: 'DELETE' }),
+  removeAccounts: (ids: string[]) => apiResponse('/mailbox/accounts/batch-remove', { method: 'POST', body: JSON.stringify({ ids }) }),
+  clearLocalMessages: (id: string) => apiResponse(`${accountPath(id)}/messages`, { method: 'DELETE' }),
   backfill: (id: string) => apiResponse(`${accountPath(id)}/backfill`, { method: 'POST' }),
+  backfillLatest: (id: string) => apiResponse(`${accountPath(id)}/backfill/latest`, { method: 'POST' }),
   markArrivalSeen: (id: string, messageId: string) => apiResponse(`${accountPath(id)}/seen-arrival`, {
     method: 'PUT', body: JSON.stringify({ messageId }),
   }),

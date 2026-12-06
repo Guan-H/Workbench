@@ -4,13 +4,16 @@ import com.privatespace.common.exception.ApiException;
 import com.privatespace.modules.mailbox.entity.MailFolder;
 import com.privatespace.modules.mailbox.entity.MailProvider;
 import jakarta.mail.AuthenticationFailedException;
+import jakarta.mail.FetchProfile;
 import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
+import jakarta.mail.UIDFolder;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.eclipse.angus.mail.imap.IMAPMessage;
 import org.eclipse.angus.mail.imap.IMAPStore;
+import org.eclipse.angus.mail.imap.SortTerm;
 import org.springframework.stereotype.Component;
 
 import javax.net.ssl.SSLException;
@@ -62,6 +65,15 @@ final class MailImapGateway {
 
     record HistoryFolder(String path, MailFolder source) {}
 
+    record LatestMessage(HistoryFolder folder, long uidValidity, Incoming incoming) {}
+
+    private record MessageReference(long uid, Instant receivedAt) {
+        boolean newerThan(MessageReference other) {
+            return other == null || receivedAt.isAfter(other.receivedAt)
+                    || (receivedAt.equals(other.receivedAt) && uid > other.uid);
+        }
+    }
+
     Connection open(MailProvider provider, String address, String credential) {
         return open(provider, address, credential, MailFolder.INBOX);
     }
@@ -98,7 +110,16 @@ final class MailImapGateway {
         IMAPStore store = null;
         try {
             store = (IMAPStore) session.getStore("imaps");
-            store.connect(destination.host(), destination.port(), address, credential);
+            String username = provider.imapUsername(address);
+            try {
+                store.connect(destination.host(), destination.port(), username, credential);
+            } catch (AuthenticationFailedException rejected) {
+                if (username.equals(address)) throw rejected;
+                // Apple documents the full address as the fallback after the mailbox name.
+                close(null, store);
+                store = (IMAPStore) session.getStore("imaps");
+                store.connect(destination.host(), destination.port(), address, credential);
+            }
             return new FolderSession(session, store, address);
         } catch (MessagingException error) {
             close(null, store);
@@ -163,6 +184,26 @@ final class MailImapGateway {
                 result.add(new HistoryFolder(path, path.equals(spamPath) ? MailFolder.SPAM : MailFolder.OTHER));
             }
             return result.stream().distinct().toList();
+        }
+
+        LatestMessage latest(MailProvider provider) {
+            HistoryFolder selected = null;
+            MessageReference best = null;
+            long validity = 0;
+            for (var folder : historyFolders(provider)) {
+                try (var connection = open(folder.path(), false)) {
+                    var candidate = connection.latestReference();
+                    if (candidate != null && candidate.newerThan(best)) {
+                        selected = folder;
+                        best = candidate;
+                        validity = connection.uidValidity();
+                    }
+                }
+            }
+            if (best == null) return null;
+            try (var connection = open(selected.path(), false)) {
+                return new LatestMessage(selected, validity, connection.readLatest(best.uid(), validity));
+            }
         }
 
         private List<IMAPFolder> listSelectable() {
@@ -239,6 +280,53 @@ final class MailImapGateway {
             try {
                 return inbox.getUIDValidity();
             } catch (MessagingException error) {
+                throw failure(error);
+            }
+        }
+
+        private MessageReference latestReference() {
+            try {
+                int count = inbox.getMessageCount();
+                if (count == 0) return null;
+                if (((IMAPStore) inbox.getStore()).hasCapability("SORT")) {
+                    for (Message message : inbox.getSortedMessages(new SortTerm[]{SortTerm.REVERSE, SortTerm.ARRIVAL})) {
+                        if (message != null && !message.isExpunged()) return reference(message);
+                    }
+                    return null;
+                }
+                // Some providers lack SORT. Scan arrival metadata in batches and fetch just the chosen body later.
+                FetchProfile metadata = new FetchProfile();
+                metadata.add(FetchProfile.Item.ENVELOPE);
+                metadata.add(UIDFolder.FetchProfileItem.UID);
+                MessageReference latest = null;
+                for (int start = 1; start <= count; start += UID_WINDOW) {
+                    Message[] messages = inbox.getMessages(start, Math.min(start + UID_WINDOW - 1, count));
+                    inbox.fetch(messages, metadata);
+                    for (Message message : messages) {
+                        if (message == null || message.isExpunged()) continue;
+                        var candidate = reference(message);
+                        if (candidate.newerThan(latest)) latest = candidate;
+                    }
+                }
+                return latest;
+            } catch (MessagingException error) {
+                throw failure(error);
+            }
+        }
+
+        private MessageReference reference(Message message) throws MessagingException {
+            Date date = message.getReceivedDate();
+            return new MessageReference(inbox.getUID(message), date == null ? Instant.EPOCH : date.toInstant());
+        }
+
+        private Incoming readLatest(long uid, long validity) {
+            try {
+                if (inbox.getUIDValidity() == validity) {
+                    Message message = inbox.getMessageByUID(uid);
+                    if (message instanceof IMAPMessage current && !current.isExpunged()) return read(uid, current);
+                }
+                throw new ApiException(409, "MAIL_BACKFILL_LATEST_CHANGED", "邮箱内最新邮件已变化，请重新补收。");
+            } catch (MessagingException | IOException error) {
                 throw failure(error);
             }
         }

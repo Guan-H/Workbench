@@ -4,6 +4,7 @@ import { Alert as AAlert, Button as AButton, Spin as ASpin } from 'ant-design-vu
 import DOMPurify from 'dompurify'
 import { ChevronDown, Copy, ExternalLink, X } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
+import MailboxHiddenRecipient from './MailboxHiddenRecipient.vue'
 import { mailboxApi, mailboxError, mailFolderLabel, verificationHost, type MailDetail, type MailSummary } from './mailbox-api'
 
 const props = defineProps<{ message: MailSummary; formatTime: (date: string) => string }>()
@@ -22,6 +23,7 @@ const links = computed(() => detail.value?.verificationLinks.filter(link => veri
 const subject = computed(() => props.message.subject || '无主题')
 const sender = computed(() => props.message.sender || '未知发件人')
 const folder = computed(() => mailFolderLabel(props.message.sourceFolder, props.message.remoteFolder))
+const hiddenRecipient = computed(() => detail.value?.message.hiddenRecipient ?? props.message.hiddenRecipient)
 const renderedBody = computed(() => detail.value?.bodyHtml ? DOMPurify.sanitize(detail.value.bodyHtml, {
   USE_PROFILES: { html: true },
   FORBID_TAGS: ['style', 'img', 'picture', 'source', 'video', 'audio', 'iframe', 'form', 'object', 'embed', 'link', 'meta'],
@@ -94,6 +96,7 @@ function toggleMetadata() {
             <time :datetime="message.receivedAt">{{ formatTime(message.receivedAt) }}</time>
             <span class="mail-folder" :title="folder">{{ folder }}</span>
           </div>
+          <MailboxHiddenRecipient v-if="hiddenRecipient" class="mail-reader-recipient" :address="hiddenRecipient" />
         </div>
         <AButton type="text" class="icon-button" aria-label="关闭邮件详情" title="关闭邮件详情" @click="emit('close')"><X :size="18" /></AButton>
       </header>
@@ -166,6 +169,7 @@ function toggleMetadata() {
 .mail-reader { max-height: min(610px, 76dvh); }
 .mail-reader-header { min-height: 0; align-items: flex-start; padding: 16px 20px 12px 24px; border-bottom: 0; }
 .mail-reader-heading { flex: 1; min-width: 0; }
+.mail-reader-recipient { margin-top: 6px; }
 .mail-reader-heading h2 {
   display: -webkit-box;
   overflow: hidden;
