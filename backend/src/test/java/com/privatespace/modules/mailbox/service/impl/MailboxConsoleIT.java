@@ -316,6 +316,9 @@ class MailboxConsoleIT {
         hme.saveConnection(new MailboxHmeConnection(1, alphaId, "global", "123", "68", credential, false));
         boolean browserEnabled = "1".equals(System.getenv("IT_MAILBOX_BROWSER"));
         if (browserEnabled) {
+            for (int index = 1; index <= 16; index++) {
+                registerFixtureAlias(alphaId, "pool-history-" + index + "@private.icloud.com");
+            }
             registerFixtureAlias(alphaId, BROWSER_POOL_ALIAS, true);
             registerFixtureAlias(alphaId, "pool-browser-old@private.icloud.com");
             verifyBrowser(lateArrival, lateMailbox, alpha);

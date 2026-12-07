@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Alert as AAlert, Button as AButton, Input as AInput, InputNumber as AInputNumber, InputPassword as AInputPassword, Select as ASelect, Tag as ATag } from 'ant-design-vue'
 import { MailPlus, X } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
@@ -24,6 +24,7 @@ const notice = ref('')
 const page = ref(1)
 const view = ref<'pool' | 'generate' | 'inbox'>('pool')
 const navigation = ref<HTMLElement>()
+const addressList = ref<HTMLUListElement>()
 const poolFilter = ref<HiddenMailPoolFilter>('all')
 const purpose = ref('')
 const claimRequestId = ref<string>()
@@ -192,6 +193,10 @@ async function copy(value: string, label = '地址') {
   }
 }
 
+watch([page, poolFilter], () => {
+  if (addressList.value) addressList.value.scrollTop = 0
+})
+
 onMounted(() => {
   void refresh()
   interval = setInterval(() => {
@@ -207,18 +212,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppDialog label="iCloud 隐藏邮件地址" :width="720">
-    <section class="mail-account-form mailbox-surface hme-dialog">
+  <AppDialog label="iCloud 隐藏邮件地址" :width="920">
+    <section class="mail-account-form mailbox-surface hme-dialog" :class="{ 'hme-dialog-pool': view === 'pool' }">
       <header class="mail-account-header hme-header">
         <span class="mail-account-icon"><MailPlus :size="17" aria-hidden="true" /></span>
         <h2>iCloud 隐藏邮件地址</h2>
         <AButton type="text" aria-label="关闭" title="关闭" @click="emit('close')"><X :size="18" aria-hidden="true" /></AButton>
       </header>
+      <div v-if="view !== 'inbox'" ref="navigation" class="hme-navigation" role="group" aria-label="隐藏地址功能">
+        <AButton type="text" :aria-pressed="view === 'pool'" @click="view = 'pool'">地址池</AButton>
+        <AButton type="text" :aria-pressed="view === 'generate'" @click="view = 'generate'">生成地址</AButton>
+      </div>
       <div class="mail-account-fields hme-content">
-        <div v-if="view !== 'inbox'" ref="navigation" class="hme-navigation" role="group" aria-label="隐藏地址功能">
-          <AButton type="text" :aria-pressed="view === 'pool'" @click="view = 'pool'">地址池</AButton>
-          <AButton type="text" :aria-pressed="view === 'generate'" @click="view = 'generate'">生成地址</AButton>
-        </div>
         <MailboxHmeInbox v-if="view === 'inbox' && inbox" :key="inbox.address" :alias="inbox" @back="backToPool" @copy="copy" />
         <div v-if="job && (view === 'generate' || view === 'pool' && pending)" class="mail-card hme-status" role="status" aria-label="批量生成进度">
           <div class="hme-job-summary">
@@ -241,25 +246,27 @@ onBeforeUnmount(() => {
               <AInput v-model:value="purpose" aria-label="用途备注" placeholder="用途备注（可选）" :maxlength="160" :disabled="saving" />
               <AButton type="primary" class="mail-primary-button" html-type="submit" :loading="saving" :disabled="!status.availableCount && !claimRequestId">随机领取</AButton>
             </div>
-            <p v-if="!status.availableCount && !claimRequestId" class="hme-hint">暂无可使用地址。可以生成新地址，或确认未使用的旧地址。</p>
+            <p v-if="!status.availableCount && !claimRequestId" class="hme-hint">生成地址或纳入旧地址后即可领取。</p>
           </form>
-          <div class="hme-pool-filters">
-            <label for="hme-pool-filter">地址记录</label>
-            <select id="hme-pool-filter" :value="poolFilter" :disabled="saving" @change="changePoolFilter">
-              <option value="all">全部地址</option>
-              <option value="review">待确认</option>
-              <option value="available">可使用</option>
-              <option value="awaiting">待来信</option>
-              <option value="consumed">已使用</option>
-            </select>
+          <div class="hme-list-toolbar">
+            <div class="hme-pool-filters">
+              <label for="hme-pool-filter">地址记录</label>
+              <select id="hme-pool-filter" :value="poolFilter" :disabled="saving" @change="changePoolFilter">
+                <option value="all">全部地址</option>
+                <option value="review">待确认</option>
+                <option value="available">可使用</option>
+                <option value="awaiting">待来信</option>
+                <option value="consumed">已使用</option>
+              </select>
+            </div>
+            <div v-if="poolFilter === 'review'" class="hme-review-actions">
+              <span role="status">已选 {{ selectedForPool.size }} 个</span>
+              <AButton size="small" :disabled="saving || !reviewableOnPage.length"
+                @click="updatePoolSelection(reviewableOnPage, !reviewPageSelected)">{{ reviewPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
+              <AButton size="small" :disabled="saving || !selectedForPool.size" @click="poolConfirmation = [...selectedForPool]">纳入地址池</AButton>
+            </div>
           </div>
-          <div v-if="poolFilter === 'review'" class="hme-review-actions">
-            <span role="status">已选 {{ selectedForPool.size }} 个</span>
-            <AButton size="small" :disabled="saving || !reviewableOnPage.length"
-              @click="updatePoolSelection(reviewableOnPage, !reviewPageSelected)">{{ reviewPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
-            <AButton size="small" :disabled="saving || !selectedForPool.size" @click="poolConfirmation = [...selectedForPool]">纳入地址池</AButton>
-          </div>
-          <ul v-if="status.total" class="mail-card hme-addresses" aria-label="地址记录列表">
+          <ul v-if="status.total" ref="addressList" class="mail-card hme-addresses" aria-label="地址记录列表" tabindex="0">
             <li v-for="item in status.addresses" :key="item.address">
               <div class="hme-address-description">
                 <input v-if="poolFilter === 'review' && canAdmit(item)" type="checkbox" :checked="selectedForPool.has(item.address)"
@@ -277,8 +284,8 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ul>
-          <p v-else class="hme-hint">暂无符合条件的地址。</p>
-          <AppPagination v-if="pages > 1" :page="page" :pages="pages" :disabled="saving" @update:page="refresh" />
+          <p v-else class="mail-card hme-empty">暂无符合条件的地址。</p>
+          <AppPagination v-if="pages > 1" class="hme-page" :page="page" :pages="pages" :disabled="saving" show-page-summary @update:page="refresh" />
         </section>
         <AAlert v-if="status && view === 'generate' && !status.available" type="info" message="当前工作台尚未启用 iCloud 地址生成。" show-icon />
         <template v-if="view === 'generate' && status?.available">
@@ -340,14 +347,14 @@ onBeforeUnmount(() => {
 <style scoped src="./mailbox-account-dialog.css"></style>
 <style scoped>
 .hme-form, .hme-status { display: grid; gap: 10px; }
-.hme-dialog { color: var(--mail-ink); border-radius: var(--mail-card-radius); }
-.hme-header { padding-block: 12px; border-color: var(--mail-border); background: var(--mail-account-heading); }
+.hme-dialog { max-height: min(740px, calc(100dvh - 24px)); color: var(--mail-ink); border-radius: var(--mail-card-radius); }
+.hme-header { padding-block: 10px; border-color: var(--mail-border); background: var(--mail-account-heading); }
 .hme-header h2 { flex: 1; font-size: 17px; }
 .hme-header .mail-account-icon { flex-basis: 32px; height: 32px; border-radius: 8px; color: var(--mail-violet); background: var(--mail-violet-tint); }
 .hme-header > button { display: grid; place-items: center; color: var(--mail-muted); }
 .hme-header > button:hover { color: var(--mail-blue-hover); background: var(--mail-blue-tint); }
-.hme-content { gap: 12px; padding-block: 14px 18px; background: var(--mail-page-background); }
-.hme-navigation { display: flex; gap: 6px; border-bottom: 1px solid var(--mail-border); padding-bottom: 7px; }
+.hme-content { flex: 1 1 auto; gap: 10px; padding-block: 12px; background: var(--mail-page-background); }
+.hme-navigation { display: flex; flex-shrink: 0; gap: 6px; border-bottom: 1px solid var(--mail-border); padding: 6px 24px; }
 .hme-navigation button:is([aria-pressed='true'], :hover) { color: var(--mail-violet); background: var(--mail-violet-tint); font-weight: 600; }
 .hme-connection, .hme-addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .hme-connection strong, .hme-addresses span { overflow-wrap: anywhere; }
@@ -356,16 +363,19 @@ onBeforeUnmount(() => {
 .hme-status { padding: 10px 12px; }
 .hme-job-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .hme-status .ant-btn { justify-self: start; }
-.hme-pool, .hme-pool-claim { display: grid; gap: 10px; min-width: 0; }
-.hme-pool-claim { padding: 12px 14px; border-color: var(--mail-code-border); background: var(--mail-code-background); }
-.hme-pool-claim > strong { color: var(--mail-code-ink); font-size: 16px; }
-.hme-pool-controls, .hme-view-actions, .hme-pool-filters, .hme-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.hme-pool-controls > input { flex: 1 1 160px; min-width: 0; }
+.hme-pool { display: grid; gap: 8px; min-width: 0; }
+.hme-pool-claim { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 16px; padding: 10px 12px; border-color: var(--mail-code-border); background: var(--mail-code-background); }
+.hme-pool-claim > strong { color: var(--mail-code-ink); font-size: 15px; }
+.hme-pool-claim > p { grid-column: 1 / -1; }
+.hme-pool-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.hme-list-toolbar, .hme-view-actions, .hme-pool-filters, .hme-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.hme-list-toolbar { justify-content: space-between; }
 .hme-pool-filters { color: var(--mail-muted); font-size: 13px; }
+.hme-pool-filters label { font-weight: 600; }
 .hme-pool-filters select { min-height: 32px; padding: 0 7px; border: 1px solid var(--mail-border); border-radius: 7px; background: #fff; color: var(--mail-ink); font: inherit; }
-.hme-review-actions > span { margin-inline-end: auto; color: var(--mail-muted); }
-.hme-addresses { list-style: none; padding: 0; margin: 0; display: grid; overflow: hidden; }
-.hme-addresses li { padding: 9px 12px; }
+.hme-review-actions > span { color: var(--mail-muted); }
+.hme-addresses { max-block-size: min(380px, 48dvh); list-style: none; padding: 0; margin: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.hme-addresses li { padding: 7px 10px; }
 .hme-addresses li + li { border-top: 1px solid var(--mail-border); }
 .hme-addresses li:hover { background: var(--mail-row-hover); }
 .hme-addresses :deep(.ant-tag-success) { border-color: transparent; background: var(--mail-green-tint); color: var(--mail-green); }
@@ -373,5 +383,23 @@ onBeforeUnmount(() => {
 .hme-addresses :deep(.ant-tag-blue) { border-color: transparent; background: var(--mail-blue-tint); color: var(--mail-blue-hover); }
 .hme-address-description { display: flex; flex: 1 1 230px; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
 .hme-address-description strong { overflow-wrap: anywhere; }
-.hme-claim-meta { flex: 1 0 100%; color: var(--mail-muted); overflow-wrap: anywhere; }
+.hme-claim-meta { color: var(--mail-muted); overflow-wrap: anywhere; }
+.hme-empty { margin: 0; padding: 18px 12px; text-align: center; color: var(--mail-muted); }
+.hme-page { justify-self: end; }
+
+@media (min-width: 761px) {
+  .hme-dialog-pool { min-height: min(520px, calc(100dvh - 24px)); }
+  .hme-empty { display: grid; place-items: center; min-block-size: 120px; }
+}
+
+@media (max-width: 760px) {
+  .hme-addresses { max-block-size: min(300px, 37dvh); }
+}
+
+@media (max-width: 560px) {
+  .hme-navigation { padding-inline: 16px; }
+  .hme-pool-claim { grid-template-columns: minmax(0, 1fr); }
+  .hme-address-description { flex-basis: 100%; }
+  .hme-view-actions { margin-inline-start: auto; }
+}
 </style>

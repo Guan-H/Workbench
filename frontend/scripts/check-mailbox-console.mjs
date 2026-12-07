@@ -623,6 +623,23 @@ try {
     return { blue: theme.getPropertyValue('--mail-blue'), border: theme.getPropertyValue('--mail-border') }
   }), mailboxColors)
   assert.equal(await pool.getByRole('button', { name: '随机领取' }).evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(0, 97, 201)')
+  const poolRecords = pool.getByRole('list', { name: '地址记录列表' })
+  const desktopViewport = page.viewportSize()
+  for (const viewport of [desktopViewport, { width: 375, height: 620 }]) {
+    await page.setViewportSize(viewport)
+    assert.ok(await poolRecords.evaluate(list => {
+      const pager = list.parentElement.querySelector('.hme-page')
+      const pageTop = pager.getBoundingClientRect().top
+      list.scrollTop = list.scrollHeight
+      const scrollable = list.scrollTop > 0 && list.scrollWidth <= list.clientWidth
+      list.scrollTop = 0
+      return scrollable && pager.getBoundingClientRect().top === pageTop && pager.getBoundingClientRect().bottom <= innerHeight
+    }), 'Keep the address list scrollable with pagination in view.')
+    const bounds = await hidden.locator('.hme-dialog').boundingBox()
+    assert.ok(bounds.width <= viewport.width && bounds.height <= Math.min(740, viewport.height - 24))
+    if (viewport.width >= 920) assert.ok(bounds.width >= 900 && bounds.height >= 600)
+  }
+  await page.setViewportSize(desktopViewport)
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-alias-pool-desktop.png', screenshots)) })
   await pool.getByRole('textbox', { name: '用途备注' }).fill('浏览器测试领取')
   await pool.getByRole('button', { name: '随机领取' }).click()
@@ -642,6 +659,22 @@ try {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '768890')
   await aliasPreview.getByRole('button', { name: '复制验证链接', exact: true }).click()
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), verificationLink)
+  const aliasOpenLink = aliasPreview.getByRole('button', { name: '打开验证链接', exact: true })
+  const outgoingBeforeAliasOpen = outgoing.length
+  await aliasOpenLink.click()
+  await linkDialog.getByText(/services\.sheerid\.com/).waitFor()
+  await linkDialog.getByRole('button', { name: '取消', exact: true }).press('Escape')
+  await linkDialog.waitFor({ state: 'hidden' })
+  assert.equal(outgoing.length, outgoingBeforeAliasOpen)
+  await aliasOpenLink.click()
+  const [aliasPopup] = await Promise.all([
+    page.waitForEvent('popup'),
+    linkDialog.getByRole('button', { name: '确认打开', exact: true }).click(),
+  ])
+  await aliasPopup.getByRole('heading', { name: 'Local navigation fixture' }).waitFor()
+  assert.equal(aliasPopup.url(), verificationLink)
+  assert.deepEqual(outgoing.slice(outgoingBeforeAliasOpen), [verificationLink])
+  await aliasPopup.close()
   assert.equal(await aliasPreview.locator('.mail-code-digits > span').count(), 6)
   assert.equal(await aliasPreview.evaluate(card => getComputedStyle(card).borderTopColor), 'rgb(219, 227, 239)')
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-alias-inbox-desktop.png', screenshots)) })
