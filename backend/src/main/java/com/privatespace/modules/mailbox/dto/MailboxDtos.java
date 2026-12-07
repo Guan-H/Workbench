@@ -47,7 +47,8 @@ public final class MailboxDtos {
 
     public record SeenArrivalRequest(@NotNull @Positive Long messageId) {}
 
-    public record RemoveAccountsRequest(@NotNull @Size(min = 1, max = 1000) List<@NotBlank @Size(max = 36) String> ids) {}
+    public record RemoveAccountsRequest(@NotNull @Size(min = 1, max = 1000) List<@NotBlank @Size(max = 36) String> ids,
+                                        Boolean deleteHistory) {}
 
     public record NewArrival(String accountId, String messageId) {}
 

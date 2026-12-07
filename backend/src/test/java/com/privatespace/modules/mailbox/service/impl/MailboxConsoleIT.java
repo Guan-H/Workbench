@@ -48,6 +48,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -296,7 +298,10 @@ class MailboxConsoleIT {
         var spamDetail = require("GET", "/mailbox/messages/" + spam.path("id").asString(), null, 200).path("message");
         assertThat(spamDetail.path("sourceFolder").asString()).isEqualTo("spam");
 
+        verifyAliasPool(alphaId);
         if ("1".equals(System.getenv("IT_MAILBOX_BROWSER"))) {
+            registerFixtureAlias(alphaId, "pool-browser-new@private.icloud.com", true);
+            registerFixtureAlias(alphaId, "pool-browser-old@private.icloud.com");
             verifyBrowser(lateArrival, lateMailbox);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_account WHERE email LIKE 'batch%@workbench.test'",
                     Integer.class)).isEqualTo(4);
@@ -319,6 +324,49 @@ class MailboxConsoleIT {
         verifyIcloudPolling();
         verifyLocalMailboxOperations();
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
+    }
+
+    private void verifyAliasPool(String mailboxId) throws Exception {
+        String root = "/mailbox/hide-my-email";
+        String legacy = "pool-legacy@private.icloud.com";
+        String excluded = "pool-not-selected@private.icloud.com";
+        String readyOne = "pool-ready-one@private.icloud.com";
+        String readyTwo = "pool-ready-two@private.icloud.com";
+        registerFixtureAlias(mailboxId, legacy);
+        registerFixtureAlias(mailboxId, excluded);
+        assertThat(require("GET", root + "?filter=review", null, 200).path("total").asInt()).isEqualTo(2);
+        assertThat(require("GET", root, null, 200).path("availableCount").asInt()).isZero();
+        require("POST", root + "/pool/claim", Map.of("requestId", UUID.randomUUID()), 409);
+        assertThat(require("POST", root + "/pool/admit", Map.of("addresses", List.of(legacy)), 200)
+                .path("added").asInt()).isOne();
+        registerFixtureAlias(mailboxId, readyOne, true);
+        registerFixtureAlias(mailboxId, readyTwo, true);
+
+        var same = UUID.randomUUID();
+        var tokens = List.of(same, same, UUID.randomUUID(), UUID.randomUUID());
+        var csrf = require("GET", "/auth/csrf", null, 200).path("token").asString();
+        var start = new CyclicBarrier(tokens.size());
+        var threads = Executors.newFixedThreadPool(tokens.size());
+        try {
+            var requests = tokens.stream().map(token -> threads.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return require("POST", root + "/pool/claim", Map.of("requestId", token, "note", "并发领取核对"), 200, csrf);
+            })).toList();
+            var firstClaim = requests.get(0).get(25, TimeUnit.SECONDS);
+            assertThat(requests.get(1).get(25, TimeUnit.SECONDS)).isEqualTo(firstClaim);
+            assertThat(List.of(firstClaim.path("address").asString(), requests.get(2).get(25, TimeUnit.SECONDS).path("address").asString(),
+                    requests.get(3).get(25, TimeUnit.SECONDS).path("address").asString()))
+                    .containsExactlyInAnyOrder(legacy, readyOne, readyTwo);
+            assertThat(firstClaim.path("claimNote").asString()).isEqualTo("并发领取核对");
+            assertThat(require("POST", root + "/pool/claim", Map.of("requestId", same), 200)).isEqualTo(firstClaim);
+        } finally {
+            threads.shutdownNow();
+        }
+        assertThat(require("GET", root + "?filter=claimed", null, 200).path("total").asInt()).isEqualTo(3);
+        var review = require("GET", root + "?filter=review", null, 200);
+        assertThat(review.path("addresses").get(0).path("address").asString()).isEqualTo(excluded);
+        assertThat(review.path("availableCount").asInt()).isZero();
+        System.out.println("PASS: concurrent unique claims, idempotent retries, claim history, and opt-in for legacy aliases.");
     }
 
     private void verifyLocalMailboxOperations() throws Exception {
@@ -374,14 +422,32 @@ class MailboxConsoleIT {
         until(() -> total(target) == 1);
         assertThat(require("GET", history, null, 200).path("items").get(0).path("subject").asString()).isEqualTo("清空后新邮件");
 
-        require("POST", "/mailbox/accounts/batch-remove", Map.of("ids", List.of(id, UUID.randomUUID().toString())), 404);
+        require("POST", "/mailbox/accounts/batch-remove",
+                Map.of("ids", List.of(id, UUID.randomUUID().toString()), "deleteHistory", true), 404);
         assertThat(mailboxAccount(id).path("id").asString()).isEqualTo(id);
+        assertThat(total(target)).isEqualTo(1);
         require("POST", "/mailbox/accounts/batch-remove", Map.of("ids", List.of(id, neighborId)), 204);
         assertThat(require("GET", "/mailbox", null, 200).path("accounts").valueStream().map(item -> item.path("id").asString()).toList())
                 .doesNotContain(id, neighborId);
         assertThat(total(target)).isEqualTo(1);
         assertThat(total(neighbor)).isEqualTo(1);
-        System.out.println("PASS: local-only clean-up, newest arrival across folders, deduplicated backfill, and atomic bulk account removal.");
+
+        String readdedId = require("POST", "/mailbox/accounts", account("alibaba", target, SECRET), 201).path("id").asString();
+        send(targetUser, target, "此次接入后的邮件", "验证码 818281", false);
+        until(() -> total(target) == 2);
+        String readdedMessage = require("GET", "/mailbox/messages?accountId=" + readdedId, null, 200)
+                .path("items").get(0).path("id").asString();
+        require("DELETE", "/mailbox/accounts/" + readdedId + "?deleteHistory=true", null, 204);
+        require("GET", "/mailbox/messages/" + readdedMessage, null, 404);
+        assertThat(total(target)).isEqualTo(1);
+        assertThat(total(neighbor)).isEqualTo(1);
+        try (var store = folderFixtureStore(target)) {
+            Folder inbox = store.getFolder("INBOX");
+            inbox.open(Folder.READ_ONLY);
+            assertThat(inbox.getMessageCount()).isEqualTo(3);
+            inbox.close(false);
+        }
+        System.out.println("PASS: local-only cleanup and removal, rollback for missing accounts, default retention, and unchanged IMAP mail.");
     }
 
     private void verifyIcloudPolling() throws Exception {
@@ -586,6 +652,10 @@ class MailboxConsoleIT {
     }
 
     private void registerFixtureAlias(String mailboxId, String alias) {
+        registerFixtureAlias(mailboxId, alias, false);
+    }
+
+    private void registerFixtureAlias(String mailboxId, String alias, boolean poolReady) {
         String job = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO mailbox_hme_job (id, owner_id, mailbox_id, apple_identity, region, label,
@@ -594,9 +664,9 @@ class MailboxConsoleIT {
                 FROM mailbox_account WHERE id = ?
                 """, job, mailboxId);
         jdbc.update("""
-                INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id)
-                SELECT owner_id, ?, id, ? FROM mailbox_account WHERE id = ?
-                """, alias, job, mailboxId);
+                INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id, pool_ready)
+                SELECT owner_id, ?, id, ?, ? FROM mailbox_account WHERE id = ?
+                """, alias, job, poolReady, mailboxId);
     }
 
     private static Map<String, Object> account(String provider, String email, String secret) {
@@ -680,18 +750,26 @@ class MailboxConsoleIT {
     }
 
     private JsonNode require(String method, String path, Object data, int expected) {
-        var response = call(method, path, data);
+        return require(method, path, data, expected, null);
+    }
+
+    private JsonNode require(String method, String path, Object data, int expected, String csrfToken) {
+        var response = call(method, path, data, csrfToken);
         assertThat(response.statusCode()).as("%s %s %s", method, path, response.body()).isEqualTo(expected);
         return response.body().isEmpty() ? json.createObjectNode() : json.readTree(response.body());
     }
 
     private HttpResponse<String> call(String method, String path, Object data) {
+        return call(method, path, data, null);
+    }
+
+    private HttpResponse<String> call(String method, String path, Object data, String csrfToken) {
         try {
             var request = HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(15));
             if (!method.equals("GET")) {
-                var csrf = http.send(HttpRequest.newBuilder(uri("/auth/csrf")).GET().build(), HttpResponse.BodyHandlers.ofString());
+                var token = csrfToken == null ? require("GET", "/auth/csrf", null, 200).path("token").asString() : csrfToken;
                 request.header("Origin", "http://127.0.0.1:" + webPort)
-                        .header("X-CSRF-TOKEN", json.readTree(csrf.body()).path("token").asString());
+                        .header("X-CSRF-TOKEN", token);
             }
             if (data != null) request.header("Content-Type", "application/json");
             return http.send(request.method(method, data == null ? HttpRequest.BodyPublishers.noBody()

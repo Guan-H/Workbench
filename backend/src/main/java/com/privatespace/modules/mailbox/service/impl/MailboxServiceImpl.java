@@ -75,7 +75,7 @@ public class MailboxServiceImpl implements MailboxService {
         var latestArrival = arrivals.isEmpty() ? null : mapper.summary(owner, Long.parseLong(arrivals.get(0).messageId()));
         return new StatusResponse(listening, focusedAccountId, cipher.ready(),
                 accounts.stream().map(MailboxServiceImpl::response).toList(), latest, unfiltered, folders(selected),
-                arrivals, message(latestMessage, filter), message(latestArrival, null), selectedOnly, selectedIds, hme.available());
+                arrivals, message(latestMessage, filter), message(latestArrival, null), selectedOnly, selectedIds, hme.directoryAvailable(owner));
     }
 
     @Override
@@ -182,16 +182,17 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
-    public void remove(int owner, String id) {
-        removeAccounts(owner, List.of(id));
+    public void remove(int owner, String id, boolean deleteHistory) {
+        removeAccounts(owner, List.of(id), deleteHistory);
     }
 
     @Override
-    public void removeAccounts(int owner, List<String> ids) {
+    public void removeAccounts(int owner, List<String> ids, boolean deleteHistory) {
         List<String> selected = ids.stream().distinct().sorted().toList();
         transactions.executeWithoutResult(status -> {
             var monitor = mapper.lockMonitor(owner);
             if (mapper.removeAccounts(owner, selected) != selected.size()) throw accountMissing();
+            if (deleteHistory) mapper.clearLocalMessages(owner, selected);
             if (monitor != null && monitor.selectedOnly()) stopWhenSelectionEmpty(owner);
         });
         selected.forEach(poller::invalidate);
@@ -203,7 +204,7 @@ public class MailboxServiceImpl implements MailboxService {
             if (mapper.lockAccount(owner, id) == null) throw accountMissing();
             mapper.markLocalCleared(owner, id);
             mapper.clearBackfillPlan(id);
-            mapper.clearLocalMessages(owner, id);
+            mapper.clearLocalMessages(owner, List.of(id));
         });
         poller.invalidate(id);
     }

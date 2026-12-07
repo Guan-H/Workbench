@@ -213,8 +213,13 @@ public interface MailboxMapper {
             """)
     void markLocalCleared(int owner, String id);
 
-    @Delete("DELETE FROM mailbox_message WHERE owner_id = #{owner} AND mailbox_id = #{id}")
-    void clearLocalMessages(int owner, String id);
+    @Delete("""
+            <script>
+            DELETE FROM mailbox_message WHERE owner_id = #{owner} AND mailbox_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    void clearLocalMessages(int owner, List<String> ids);
 
     @Update("""
             UPDATE mailbox_account SET uid_validity = #{validity}, last_uid = #{uid},

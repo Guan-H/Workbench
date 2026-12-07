@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Alert as AAlert, Button as AButton, Dropdown as ADropdown, Input as AInput, Menu as AMenu, MenuItem as AMenuItem, Switch as ASwitch, Tag as ATag } from 'ant-design-vue'
+import { Alert as AAlert, Button as AButton, Checkbox as ACheckbox, Dropdown as ADropdown, Input as AInput, Menu as AMenu, MenuItem as AMenuItem, Switch as ASwitch, Tag as ATag } from 'ant-design-vue'
 import { Bell, ChevronRight, Copy, Inbox, List, Mail, MailOpen, MoreHorizontal, Pause, Play, Plus, Radio, RefreshCw, Search, UsersRound, Volume2 } from 'lucide-vue-next'
 import AppMessage, { type Notice } from '../../shared/AppMessage.vue'
 import AppPagination from '../../shared/AppPagination.vue'
@@ -59,11 +59,11 @@ const accountDialog = ref<{ account?: MailboxAccount }>()
 const batchAccountDialog = ref(false)
 const hiddenMailDialog = ref(false)
 const knownHiddenAddresses = ref(new Set<string>())
-const deleting = ref<MailboxAccount>()
+const deleting = ref<{ account: MailboxAccount; deleteHistory: boolean }>()
 const clearing = ref<MailboxAccount>()
 const batchSelecting = ref(false)
 const selectedForRemoval = ref<string[]>([])
-const bulkConfirmation = ref<{ ids: string[]; step: 1 | 2 }>()
+const bulkConfirmation = ref<{ ids: string[]; step: 1 | 2; deleteHistory: boolean }>()
 const message = ref<MailSummary>()
 const notice = ref<Notice>()
 const sound = ref(false)
@@ -383,7 +383,7 @@ async function refreshNow() {
   }
 }
 
-async function accountAction(account: MailboxAccount, operation: 'test' | 'toggle' | 'backfill' | 'latest' | 'clear' | 'remove') {
+async function accountAction(account: MailboxAccount, operation: 'test' | 'toggle' | 'backfill' | 'latest' | 'clear' | 'remove', deleteHistory = false) {
   if (accountBusy.value) return
   accountBusy.value = account.id
   try {
@@ -403,8 +403,8 @@ async function accountAction(account: MailboxAccount, operation: 'test' | 'toggl
       await mailboxApi.clearLocalMessages(account.id)
       notify('已清空工作台保存的邮件')
     } else {
-      await mailboxApi.remove(account.id)
-      notify('已移除账号，历史邮件已保留')
+      await mailboxApi.remove(account.id, deleteHistory)
+      notify(deleteHistory ? '已移除账号并删除工作台历史邮件' : '已移除账号，历史邮件已保留')
     }
   } catch (cause) {
     notify(mailboxError(cause), 'error')
@@ -421,9 +421,9 @@ function accountSaved() {
 }
 
 function confirmRemove(accepted: boolean) {
-  const account = deleting.value
+  const confirmation = deleting.value
   deleting.value = undefined
-  if (accepted && account) void accountAction(account, 'remove')
+  if (accepted && confirmation) void accountAction(confirmation.account, 'remove', confirmation.deleteHistory)
 }
 
 function confirmClear(accepted: boolean) {
@@ -469,8 +469,8 @@ async function confirmBatchRemoval(accepted: boolean) {
   if (accountBusy.value) return
   accountBusy.value = 'batch-remove'
   try {
-    await mailboxApi.removeAccounts(confirmation.ids)
-    notify(`已移除 ${confirmation.ids.length} 个邮箱账号，历史邮件已保留`)
+    await mailboxApi.removeAccounts(confirmation.ids, confirmation.deleteHistory)
+    notify(`已移除 ${confirmation.ids.length} 个邮箱账号，${confirmation.deleteHistory ? '已删除对应的工作台历史邮件' : '历史邮件已保留'}`)
     toggleBatchSelecting()
   } catch (cause) {
     notify(mailboxError(cause), 'error')
@@ -710,7 +710,7 @@ function playTone() {
               {{ allVisibleForRemoval ? '取消本页' : '全选本页' }}
             </AButton>
             <AButton size="small" danger :disabled="!!accountBusy || !selectedForRemoval.length"
-              @click="bulkConfirmation = { ids: [...selectedForRemoval], step: 1 }">批量移除</AButton>
+              @click="bulkConfirmation = { ids: [...selectedForRemoval], step: 1, deleteHistory: false }">批量移除</AButton>
           </div>
           <button class="mail-all-addresses" type="button" :aria-pressed="!selectedAccountId && !recipient" @click="setSelection('')">
             <Inbox :size="16" />全部收件地址<ChevronRight :size="15" />
@@ -750,7 +750,7 @@ function playTone() {
                       <AMenuItem key="toggle" :disabled="account.backfillState === 'running'"
                         @click="accountAction(account, 'toggle')">{{ account.enabled ? '暂停' : '恢复' }}</AMenuItem>
                       <AMenuItem key="clear" danger @click="clearing = account">清空工作台邮件</AMenuItem>
-                      <AMenuItem key="remove" danger @click="deleting = account">移除</AMenuItem>
+                      <AMenuItem key="remove" danger @click="deleting = { account, deleteHistory: false }">移除</AMenuItem>
                     </AMenu>
                   </template>
                 </ADropdown>
@@ -787,14 +787,20 @@ function playTone() {
     <MailboxMessageDialog v-if="message" :key="message.id" :message="message" :format-time="formatTime"
       @close="closeMail" @copy="copy" />
     <ConfirmDialog v-if="deleting" title="移除邮箱账号" confirm-label="移除"
-      :message="`移除 ${deleting.email} 后将停止接收这个账号的新邮件，已收历史会保留。`" @answer="confirmRemove" />
+      :message="`移除 ${deleting.account.email} 后将停止接收该账号的新邮件。原邮箱里的邮件会保留。`" @answer="confirmRemove">
+      <ACheckbox v-model:checked="deleting.deleteHistory">同时删除工作台历史邮件</ACheckbox>
+    </ConfirmDialog>
     <ConfirmDialog v-if="clearing" title="清空工作台邮件" confirm-label="清空"
       :message="`将删除工作台里 ${clearing.email} 的邮件和验证码记录。原邮箱的邮件会保留，正在进行的补收会结束。`" @answer="confirmClear" />
     <ConfirmDialog v-if="bulkConfirmation" :key="bulkConfirmation.step"
       :title="bulkConfirmation.step === 1 ? '确认批量移除' : '再次确认批量移除'"
       :confirm-label="bulkConfirmation.step === 1 ? '继续' : '确认移除'"
-      :message="bulkConfirmation.step === 1 ? `已选中 ${bulkConfirmation.ids.length} 个邮箱账号。` : `移除后将停止接收这 ${bulkConfirmation.ids.length} 个账号的新邮件，已收历史会保留。`"
-      @answer="confirmBatchRemoval" />
+      :message="bulkConfirmation.step === 1 ? `已选中 ${bulkConfirmation.ids.length} 个邮箱账号。` : `移除后将停止接收这 ${bulkConfirmation.ids.length} 个账号的新邮件。原邮箱里的邮件会保留。`"
+      @answer="confirmBatchRemoval">
+      <template v-if="bulkConfirmation.step === 2" #default>
+        <ACheckbox v-model:checked="bulkConfirmation.deleteHistory">同时删除工作台历史邮件</ACheckbox>
+      </template>
+    </ConfirmDialog>
   </section>
 </template>
 

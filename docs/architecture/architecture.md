@@ -1873,17 +1873,19 @@ iCloud 邮箱通过 `imap.mail.me.com:993` 使用 App 专用密码连接。对 `
 
 V47 将服务器端隐藏邮件地址的授权、生成任务和已保存地址记录在 MySQL。Web 接口沿用现有登录与 CSRF 校验。每个工作台账号配置一个 Apple 会话和已在 Apple 设置的转发邮箱。授权使用独立于 IMAP 的 AES-GCM 密钥，任务保存候选地址后才请求 Apple 保存。结果不确定时先查询同一地址是否已生效，任务通过短期租约恢复。Apple 成功记录和任务进度在同一事务更新。收信使用原 IMAP 轮询，生成地址可优先匹配来信中的原始收件地址。
 
+V49 在已保存地址上记录入池、领取时间、用途及请求 ID。新生成的地址写入时入池，既有地址默认待确认。地址必须绑定仍存在的本用户邮箱才可领取。随机选择后以一次条件更新占用地址，另以「账户 ID＋请求 ID」唯一约束保证重试返回同一地址。`GET /api/v1/mailbox/hide-my-email` 支持 `all`、`review`、`claimed` 筛选。匿名地址池通过 `POST /api/v1/mailbox/hide-my-email/pool/claim` 领取，通过 `POST /api/v1/mailbox/hide-my-email/pool/admit` 纳入已确认的旧地址。两项操作仅写入工作台数据，Apple 会话及转发设置独立。
+
 `compose.icloud-hme.yml` 可选启用独立 Python 生成器。后端与生成器通过带共享令牌的 Compose 内部网络通信，生成器不公开端口、未挂载邮箱凭据与数据库。只适配校验会话、生成、保存和按地址查询的请求。请求主机由固定 Apple 区域域名和校验后的数字分区组成，TLS 校验证书与主机名且禁止重定向。Apple 原始响应、Cookie 和共享令牌不进入应用响应或日志。该适配基于 MIT 许可的上游源码，使用 Python 标准库。 [上游固定版本](https://github.com/rtunazzz/hidemyemail-generator/tree/1f3a273694059a8c19e8ca2d3eba96fd35f05a71)
 
 授权同时检查 Apple 登录响应和所选地区的地址列表。Apple 返回了符合固定域名规则的服务地址时优先使用该地址，遇到服务地区不一致或地址列表不可用时中止连接并提示检查地区。
 
 邮件摘要和详情响应通过 `hiddenRecipient` 返回匹配的隐藏地址。按账号归属、收件邮箱和已记录的邮件收件地址匹配，结果来自既有收件地址索引和隐藏地址表。已存邮件可直接匹配。
 
-V48 添加单封补收类型和本地清空时间。`DELETE /api/v1/mailbox/accounts/{id}/messages` 在同一事务内提高账号修订号、结束该账号当前的补收并删除已保存邮件，收件地址索引随邮件级联删除。普通监听保留 UID 游标并略过早于清空时间的邮件。`POST /api/v1/mailbox/accounts/{id}/backfill/latest` 复用一次性后台补收，跨文件夹比较 IMAP 到达时间，读取并写入选中的一封正文，常规游标保持原值。`POST /api/v1/mailbox/accounts/batch-remove` 按登录用户原子移除指定账号。两次确认由网页收集，最终确认后发送一个请求。
+V48 添加单封补收类型和本地清空时间。`DELETE /api/v1/mailbox/accounts/{id}/messages` 在同一事务内提高账号修订号、结束该账号当前的补收并删除已保存邮件，收件地址索引随邮件级联删除。普通监听保留 UID 游标并略过早于清空时间的邮件。`POST /api/v1/mailbox/accounts/{id}/backfill/latest` 复用一次性后台补收，跨文件夹比较 IMAP 到达时间，读取并写入选中的一封正文，常规游标保持原值。
 
-服务端通过 Angus Mail 与服务商固定 IMAPS 地址连接，开启证书及主机名校验。收件箱和垃圾邮件文件夹只读打开，获取正文使用 PEEK。监听器为每个账号的启用文件夹分别复用连接，每三秒并行检查，按文件夹保存状态。优先识别 IMAP LIST 的 `\Junk` 标记，对未返回标记的服务器匹配常见垃圾邮件文件夹名称。认证或证书出错后等待 30 秒再自动重试，未发现垃圾邮件文件夹时等待 60 秒，也可立即手动测试。开始／停止持久化在 MySQL。收件时按监控代次和账号修订号核对，防止已暂停、停止、移除或编辑的后台任务写回过时结果。 [IMAP 特殊文件夹规范](https://datatracker.ietf.org/doc/html/rfc6154) [Gmail IMAP 扩展](https://developers.google.com/workspace/gmail/imap/imap-extensions)
+`DELETE /api/v1/mailbox/accounts/{id}` 接受可选查询参数 `deleteHistory`，`POST /api/v1/mailbox/accounts/batch-remove` 接受可选布尔字段 `deleteHistory`，省略时保留历史。为 true 时，按登录用户和选中邮箱的 ID 在同一事务内移除账号及其工作台邮件，收件地址索引随消息级联删除。任何选中账号缺失时回滚整个请求。批量操作在第二次确认后发送一个请求，邮箱服务商侧保持只读。
 
-V40 新增 `mailbox_monitor`、`mailbox_account`、`mailbox_message` 和 `mailbox_message_recipient`。创建账号接口 `POST /api/v1/mailbox/accounts` 接受可选 `includeHistory`。省略或为 true 时将收件箱和已启用的垃圾邮件游标初始化为 0，从目前仍存在的历史邮件开始读取。为 false 时使用文件夹当前 UID。垃圾邮件暂不可用时，保留无文件夹路径的零游标以便后续补收。既有账号和已有迁移保持不变。消息、地址索引和游标在同一事务写入。邮箱服务商重新分配编号时保留已收历史，并以新编号体系建立收件起点。移除账号时仅清除凭据和账号配置，消息副本继续可查。
+V40 新增 `mailbox_monitor`、`mailbox_account`、`mailbox_message` 和 `mailbox_message_recipient`。创建账号接口 `POST /api/v1/mailbox/accounts` 接受可选 `includeHistory`。省略或为 true 时将收件箱和已启用的垃圾邮件游标初始化为 0，从目前仍存在的历史邮件开始读取。为 false 时使用文件夹当前 UID。垃圾邮件暂不可用时，保留无文件夹路径的零游标以便后续补收。既有账号和已有迁移保持不变。消息、地址索引和游标在同一事务写入。邮箱服务商重新分配编号时保留已收历史，并以新编号体系建立收件起点。
 
 V41 为垃圾邮件增加独立游标和默认开启的账号设置。原有邮件的来源为收件箱，原有收件箱游标沿用。消息去重键增加 IMAP 文件夹路径，避免两个文件夹的相同 UID 互相覆盖。接口新增账号的 `watchSpam`、`spamReady` 和 `spamError`，邮件列表和详情使用 `sourceFolder` 标识 `inbox` 或 `spam`。
 

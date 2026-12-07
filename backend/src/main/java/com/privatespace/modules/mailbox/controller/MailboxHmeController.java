@@ -1,6 +1,10 @@
 package com.privatespace.modules.mailbox.controller;
 
 import com.privatespace.modules.auth.service.AuthService;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddToPoolRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddedToPool;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Status;
@@ -31,9 +35,21 @@ public class MailboxHmeController {
     }
 
     @GetMapping
-    public Status status(Principal principal, @RequestParam(defaultValue = "1") int page, HttpServletResponse response) {
+    public Status status(Principal principal, @RequestParam(defaultValue = "1") int page,
+                         @RequestParam(defaultValue = "all") String filter, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return hme.status(owner(principal), page);
+        return hme.status(owner(principal), page, filter);
+    }
+
+    @PostMapping("/pool/claim")
+    public Alias claim(Principal principal, @Valid @RequestBody ClaimRequest request, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return hme.claim(owner(principal), request);
+    }
+
+    @PostMapping("/pool/admit")
+    public AddedToPool addToPool(Principal principal, @Valid @RequestBody AddToPoolRequest request) {
+        return new AddedToPool(hme.addToPool(owner(principal), request));
     }
 
     @PutMapping("/connection")

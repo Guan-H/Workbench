@@ -70,7 +70,12 @@ export interface HiddenMailAddress {
   address: string
   mailboxId: string
   createdAt: string
+  poolState: 'review' | 'available' | 'claimed'
+  claimedAt: string | null
+  claimNote: string | null
 }
+
+export type HiddenMailPoolFilter = 'all' | 'review' | 'claimed'
 
 export interface HiddenMailStatus {
   available: boolean
@@ -89,6 +94,7 @@ export interface HiddenMailStatus {
   addresses: HiddenMailAddress[]
   page: number
   total: number
+  availableCount: number
 }
 
 export const providers = {
@@ -114,7 +120,12 @@ function query(accountId: string, recipient: string) {
 }
 
 export const mailboxApi = {
-  hiddenStatus: (page: number, signal: AbortSignal) => api<HiddenMailStatus>(`/mailbox/hide-my-email?page=${page}`, { signal }),
+  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all') =>
+    api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter })}`, { signal }),
+  claimHiddenAddress: (requestId: string, note: string) =>
+    api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note }) }),
+  admitHiddenAddresses: (addresses: string[]) =>
+    api<{ added: number }>('/mailbox/hide-my-email/pool/admit', { method: 'POST', body: JSON.stringify({ addresses }) }),
   connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string }) =>
     apiResponse('/mailbox/hide-my-email/connection', { method: 'PUT', body: JSON.stringify(body) }),
   generateHidden: (body: { label: string; count: number }) =>
@@ -136,8 +147,10 @@ export const mailboxApi = {
   test: (id: string) => api<MailboxAccount>(`${accountPath(id)}/test`, { method: 'POST' }),
   enable: (id: string, enabled: boolean) =>
     api<MailboxAccount>(accountPath(id), { method: 'PATCH', body: JSON.stringify({ enabled }) }),
-  remove: (id: string) => apiResponse(accountPath(id), { method: 'DELETE' }),
-  removeAccounts: (ids: string[]) => apiResponse('/mailbox/accounts/batch-remove', { method: 'POST', body: JSON.stringify({ ids }) }),
+  remove: (id: string, deleteHistory = false) =>
+    apiResponse(`${accountPath(id)}?deleteHistory=${deleteHistory}`, { method: 'DELETE' }),
+  removeAccounts: (ids: string[], deleteHistory = false) =>
+    apiResponse('/mailbox/accounts/batch-remove', { method: 'POST', body: JSON.stringify({ ids, deleteHistory }) }),
   clearLocalMessages: (id: string) => apiResponse(`${accountPath(id)}/messages`, { method: 'DELETE' }),
   backfill: (id: string) => apiResponse(`${accountPath(id)}/backfill`, { method: 'POST' }),
   backfillLatest: (id: string) => apiResponse(`${accountPath(id)}/backfill/latest`, { method: 'POST' }),

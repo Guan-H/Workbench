@@ -16,8 +16,8 @@ public interface MailboxService {
     AccountResponse test(int owner, String id);
     AccountResponse setEnabled(int owner, String id, boolean enabled);
     void markArrivalSeen(int owner, String id, long messageId);
-    void remove(int owner, String id);
-    void removeAccounts(int owner, List<String> ids);
+    void remove(int owner, String id, boolean deleteHistory);
+    void removeAccounts(int owner, List<String> ids, boolean deleteHistory);
     void clearLocalMessages(int owner, String id);
     void backfill(int owner, String id, boolean latest);
     void setListening(int owner, boolean listening, String accountId, boolean resumeScope);

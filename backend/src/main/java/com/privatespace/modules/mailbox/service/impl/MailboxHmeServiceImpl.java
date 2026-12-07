@@ -1,6 +1,9 @@
 package com.privatespace.modules.mailbox.service.impl;
 
 import com.privatespace.common.exception.ApiException;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddToPoolRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Job;
@@ -14,6 +17,7 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -21,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class MailboxHmeServiceImpl implements MailboxHmeService {
     private static final Logger LOG = LoggerFactory.getLogger(MailboxHmeServiceImpl.class);
     private static final Set<String> IN_PROGRESS = Set.of("queued", "waiting", "auth_required");
+    private static final Set<String> POOL_FILTERS = Set.of("all", "review", "claimed");
     private static final String ENCRYPTION_CONTEXT = "icloud-hme";
     private final MailboxHmeMapper mapper;
     private final MailboxMapper mailbox;
@@ -51,18 +57,61 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public Status status(int owner, int requestedPage) {
-        if (!available()) return new Status(false, null, null, false, null, List.of(), 1, 0);
+    public boolean directoryAvailable(int owner) {
+        return available() || mapper.countAddresses(owner, "all") > 0;
+    }
+
+    @Override
+    public Status status(int owner, int requestedPage, String filter) {
+        if (!POOL_FILTERS.contains(filter)) throw new ApiException(400, "HME_INVALID_POOL_FILTER", "地址筛选条件无效。");
         var connection = mapper.connection(owner);
         var latest = mapper.latest(owner);
         Job job = latest == null ? null : new Job(latest.id(), latest.label(), latest.requestedCount(), latest.completedCount(),
                 latest.state(), latest.error(), latest.nextAttemptAt().toInstant(ZoneOffset.UTC));
-        int total = mapper.countAddresses(owner);
+        int total = mapper.countAddresses(owner, filter);
         int page = Math.min(Math.max(requestedPage, 1), Math.max(1, (total + 14) / 15));
         String mailboxId = connection == null || mailbox.account(owner, connection.mailboxId()) == null
                 ? null : connection.mailboxId();
-        return new Status(true, mailboxId, connection == null ? null : connection.region(),
-                connection != null && connection.needsAuth(), job, mapper.addresses(owner, (page - 1) * 15), page, total);
+        return new Status(available(), mailboxId, connection == null ? null : connection.region(),
+                connection != null && connection.needsAuth(), job, mapper.addresses(owner, filter, (page - 1) * 15),
+                page, total, mapper.countAvailable(owner));
+    }
+
+    @Override
+    public Alias claim(int owner, ClaimRequest request) {
+        String requestId = request.requestId().toString();
+        String note = request.note() == null ? "" : request.note().strip();
+        for (int attempt = 0; attempt < 10; attempt++) {
+            Alias existing = mapper.claimedByRequest(owner, requestId);
+            if (existing != null) return existing;
+            String address = mapper.randomAvailable(owner);
+            if (address == null) {
+                // The same request may have taken the last address between the two reads.
+                existing = mapper.claimedByRequest(owner, requestId);
+                if (existing != null) return existing;
+                throw new ApiException(409, "HME_POOL_EMPTY", "暂无可领取地址，请先生成或确认可用的旧地址。");
+            }
+            try {
+                // Selection can race. The update claims one still-eligible row and the request ID is unique per owner.
+                if (mapper.claimAddress(owner, address, requestId, note.isEmpty() ? null : note) > 0) {
+                    return mapper.claimedByRequest(owner, requestId);
+                }
+            } catch (DuplicateKeyException collision) {
+                existing = mapper.claimedByRequest(owner, requestId);
+                if (existing != null) return existing;
+                throw collision;
+            }
+        }
+        Alias existing = mapper.claimedByRequest(owner, requestId);
+        if (existing != null) return existing;
+        throw new ApiException(409, "HME_POOL_BUSY", "地址正在被其他请求领取，请再试一次。");
+    }
+
+    @Override
+    public int addToPool(int owner, AddToPoolRequest request) {
+        List<String> addresses = request.addresses().stream().map(address -> address.strip().toLowerCase(Locale.ROOT))
+                .distinct().sorted().toList();
+        return mapper.addToPool(owner, addresses);
     }
 
     @Override

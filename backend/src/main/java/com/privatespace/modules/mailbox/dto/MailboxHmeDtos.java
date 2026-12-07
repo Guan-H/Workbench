@@ -1,13 +1,16 @@
 package com.privatespace.modules.mailbox.dto;
 
 import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 public final class MailboxHmeDtos {
     private MailboxHmeDtos() {}
@@ -23,11 +26,19 @@ public final class MailboxHmeDtos {
 
     public record GenerateRequest(@NotBlank @Size(max = 64) String label, @Min(1) @Max(20) int count) {}
 
+    public record ClaimRequest(@NotNull UUID requestId, @Size(max = 160) String note) {}
+
+    public record AddToPoolRequest(@NotNull @Size(min = 1, max = 1000)
+                                  List<@NotBlank @Email @Size(max = 254) String> addresses) {}
+
+    public record AddedToPool(int added) {}
+
     public record Job(String id, String label, int requestedCount, int completedCount, String state,
                       String error, Instant nextAttemptAt) {}
 
-    public record Alias(String address, String mailboxId, Instant createdAt) {}
+    public record Alias(String address, String mailboxId, Instant createdAt, String poolState,
+                        Instant claimedAt, String claimNote) {}
 
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
-                         Job latestJob, List<Alias> addresses, int page, int total) {}
+                         Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}
 }

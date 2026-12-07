@@ -77,14 +77,14 @@ public class MailboxController {
 
     @DeleteMapping("/accounts/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void remove(Principal principal, @PathVariable String id) {
-        mailbox.remove(owner(principal), id);
+    public void remove(Principal principal, @PathVariable String id, @RequestParam(defaultValue = "false") boolean deleteHistory) {
+        mailbox.remove(owner(principal), id, deleteHistory);
     }
 
     @PostMapping("/accounts/batch-remove")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void removeAccounts(Principal principal, @Valid @RequestBody RemoveAccountsRequest request) {
-        mailbox.removeAccounts(owner(principal), request.ids());
+        mailbox.removeAccounts(owner(principal), request.ids(), Boolean.TRUE.equals(request.deleteHistory()));
     }
 
     @DeleteMapping("/accounts/{id}/messages")

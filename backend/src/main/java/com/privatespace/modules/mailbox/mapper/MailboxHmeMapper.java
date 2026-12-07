@@ -16,6 +16,22 @@ public interface MailboxHmeMapper {
             + " FROM mailbox_hme_connection WHERE owner_id = #{owner}";
     String JOB = "SELECT id, owner_id, mailbox_id, apple_identity, region, label, requested_count, completed_count, state, error,"
             + " candidate, reserve_started, failures, next_attempt_at, lease_token FROM mailbox_hme_job";
+    String ALIAS = """
+            SELECT a.address, a.mailbox_id, a.created_at,
+                CASE WHEN a.claimed_at IS NOT NULL THEN 'claimed'
+                     WHEN NOT a.pool_ready THEN 'review'
+                     ELSE 'available' END AS pool_state,
+                a.claimed_at, a.claim_note
+            FROM mailbox_hme_address a
+            """;
+    String POOL_FILTER = """
+            <if test="filter == 'review'">AND a.pool_ready = FALSE</if>
+            <if test="filter == 'claimed'">AND a.claimed_at IS NOT NULL</if>
+            """;
+    String HAS_MAILBOX = """
+            EXISTS (SELECT 1 FROM mailbox_account m WHERE m.owner_id = a.owner_id AND m.id = a.mailbox_id)
+            """;
+    String CAN_CLAIM = "a.owner_id = #{owner} AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND " + HAS_MAILBOX;
 
     @Select(CONNECTION)
     MailboxHmeConnection connection(int owner);
@@ -102,19 +118,47 @@ public interface MailboxHmeMapper {
     String addressJob(int owner, String address);
 
     @Insert("""
-            INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id)
-            VALUES (#{ownerId}, #{candidate}, #{mailboxId}, #{id})
+            INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id, pool_ready)
+            VALUES (#{ownerId}, #{candidate}, #{mailboxId}, #{id}, TRUE)
             """)
     void insertAddress(MailboxHmeJob job);
 
-    @Select("""
-            SELECT address, mailbox_id, created_at FROM mailbox_hme_address
-            WHERE owner_id = #{owner} ORDER BY created_at DESC, address LIMIT 15 OFFSET #{offset}
+    @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + POOL_FILTER + """
+            ORDER BY <if test="filter == 'claimed'">a.claimed_at DESC,</if> a.created_at DESC, a.address
+            LIMIT 15 OFFSET #{offset}
+            </script>
             """)
-    List<Alias> addresses(int owner, int offset);
+    List<Alias> addresses(int owner, String filter, int offset);
 
-    @Select("SELECT COUNT(*) FROM mailbox_hme_address WHERE owner_id = #{owner}")
-    int countAddresses(int owner);
+    @Select("<script>SELECT COUNT(*) FROM mailbox_hme_address a WHERE a.owner_id = #{owner} "
+            + POOL_FILTER + "</script>")
+    int countAddresses(int owner, String filter);
+
+    @Select("SELECT COUNT(*) FROM mailbox_hme_address a WHERE " + CAN_CLAIM)
+    int countAvailable(int owner);
+
+    @Select("SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + " ORDER BY RAND() LIMIT 1")
+    String randomAvailable(int owner);
+
+    @Select(ALIAS + " WHERE a.owner_id = #{owner} AND a.claim_request_id = #{requestId}")
+    Alias claimedByRequest(int owner, String requestId);
+
+    @Update("""
+            UPDATE mailbox_hme_address a SET claimed_at = UTC_TIMESTAMP(6), claim_note = #{note},
+                claim_request_id = #{requestId}
+            WHERE a.address = #{address} AND
+            """ + CAN_CLAIM)
+    int claimAddress(int owner, String address, String requestId, String note);
+
+    @Update("""
+            <script>
+            UPDATE mailbox_hme_address a SET pool_ready = TRUE
+            WHERE a.owner_id = #{owner} AND a.pool_ready = FALSE AND a.claimed_at IS NULL
+              AND a.address IN
+              <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
+              AND
+            """ + HAS_MAILBOX + "</script>")
+    int addToPool(int owner, List<String> addresses);
 
     @Select("""
             <script>
