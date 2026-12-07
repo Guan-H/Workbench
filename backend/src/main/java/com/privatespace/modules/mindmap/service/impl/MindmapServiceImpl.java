@@ -19,6 +19,8 @@ import tools.jackson.databind.ObjectMapper;
 /** Version-checked, idempotent diagram writes. Untrusted HTML/URLs never reach the renderer. */
 @Service
 public class MindmapServiceImpl implements MindmapService {
+    private static final String MINDMAP = "mindmap";
+    private static final String FLOWCHART = "flowchart";
     private static final Set<String> NODE_COLORS = Set.of("blue", "green", "orange", "red", "purple", "gray");
     private static final Set<String> LINE_STYLES = Set.of("curve", "straight", "elbow");
     private static final int POSITION_LIMIT = 20000;
@@ -28,20 +30,29 @@ public class MindmapServiceImpl implements MindmapService {
 
     private ApiException invalid() { return new ApiException(400, "INVALID_MINDMAP", "请使用有效的导图 JSON：最多 1000 个纯文本节点、40 层，每节点 1000 字，总计 1 MiB。"); }
     private void id(String id) { try { if (!UUID.fromString(id).toString().equals(id)) throw invalid(); } catch (RuntimeException exception) { throw invalid(); } }
-    private MindmapEntity required(String id) {
+    private void validateKind(String kind) {
+        if (!MINDMAP.equals(kind) && !FLOWCHART.equals(kind)) {
+            throw new ApiException(400, "INVALID_DIAGRAM_KIND", "请选择有效的图表类型。");
+        }
+    }
+    private MindmapEntity required(String id, String kind) {
         id(id);
         var row = mapper.find(id);
-        if (row == null) throw new ApiException(404, "MINDMAP_NOT_FOUND", "导图不存在。");
+        if (row == null || !row.kind().equals(kind)) throw new ApiException(404, "MINDMAP_NOT_FOUND", "图表不存在。");
         return row;
     }
     private String time(MindmapEntity row) { return row.updatedAt().atOffset(java.time.ZoneOffset.UTC).toString(); }
     private Snapshot snapshot(MindmapEntity row) { return new Snapshot(row.id(), row.title(), Long.toString(row.version()), row.document() == null ? null : json.readTree(row.document()), row.deleted(), time(row)); }
     @Transactional(readOnly = true)
-    public Page list(boolean deleted, String query, int page) {
+    public Page list(String kind, boolean deleted, String query, int page) {
+        validateKind(kind);
         if (page < 1 || page > 1000000 || query == null || query.length() > 200) throw invalid();
-        return new Page(mapper.list(deleted, query, (page - 1) * 10).stream().map(this::snapshot).toList(), mapper.total(deleted, query), page);
+        return new Page(mapper.list(kind, deleted, query, (page - 1) * 10).stream().map(this::snapshot).toList(), mapper.total(kind, deleted, query), page);
     }
-    public Snapshot read(String id) { return snapshot(required(id)); }
+    public Snapshot read(String kind, String id) {
+        validateKind(kind);
+        return snapshot(required(id, kind));
+    }
     private void fields(JsonNode node, Set<String> allowed) {
         if (!node.isObject()) throw invalid();
         for (String key : node.propertyNames()) if (!allowed.contains(key)) throw invalid();
@@ -66,7 +77,12 @@ public class MindmapServiceImpl implements MindmapService {
         }
         for (var child : children) node(child, depth + 1, ids);
     }
-    private String document(JsonNode document) {
+    private String document(JsonNode document, String kind) {
+        if (FLOWCHART.equals(kind)) {
+            if (document == null || json.writeValueAsBytes(document).length > 1024 * 1024) throw FlowchartDocumentValidator.invalid();
+            FlowchartDocumentValidator.validate(document);
+            return json.writeValueAsString(document);
+        }
         if (document == null || json.writeValueAsBytes(document).length > 1024 * 1024) throw invalid();
         fields(document, Set.of("format", "schemaVersion", "direction", "nodeData", "lineStyle"));
         if (!document.path("format").isString() || !document.path("format").asString().equals("workbench-mindmap") || !document.path("schemaVersion").isIntegralNumber() || document.path("schemaVersion").asInt() != 1
@@ -89,38 +105,41 @@ public class MindmapServiceImpl implements MindmapService {
     private void version(MindmapEntity row, String base) {
         if (base == null || !Long.toString(row.version()).equals(base)) throw new ApiException(409, "MINDMAP_CHANGED", "导图版本已变化，本机草稿保留，请核对服务器版本。");
     }
-    private Saved finish(String id, String operation, String hash) {
-        var row = required(id);
+    private Saved finish(String id, String kind, String operation, String hash) {
+        var row = required(id, kind);
         var saved = new Saved(id, Long.toString(row.version()), row.deleted(), time(row));
         mapper.receipt(operation, hash, json.writeValueAsString(saved));
         return saved;
     }
     @Transactional
-    public Saved save(String id, Write request, String operation) {
+    public Saved save(String kind, String id, Write request, String operation) {
+        validateKind(kind);
         id(id);
         if (request == null || request.title() == null || request.title().isBlank() || request.title().length() > 120 || request.baseVersion() == null) throw invalid();
-        String content = document(request.document());
-        String hash = hash(List.of("save", id, request.baseVersion(), request.title(), content));
+        String content = document(request.document(), kind);
+        String hash = hash(List.of(FLOWCHART.equals(kind) ? "flowchart-save" : "save", id, request.baseVersion(), request.title(), content));
         var previous = begin(operation, hash); if (previous != null) return previous;
         var row = mapper.find(id);
         if (row == null) {
             if (!request.baseVersion().equals("0")) throw new ApiException(404, "MINDMAP_NOT_FOUND", "导图不存在，本机草稿保留。");
-            mapper.create(id, request.title().trim(), content);
+            mapper.create(id, request.title().trim(), content, kind);
         } else {
+            if (!row.kind().equals(kind)) throw new ApiException(404, "MINDMAP_NOT_FOUND", "图表不存在。");
             version(row, request.baseVersion());
             if (row.deleted()) throw new ApiException(409, "MINDMAP_DELETED", "导图已在回收站，恢复后再编辑，本机草稿保留。");
             mapper.save(id, request.title().trim(), content);
         }
-        return finish(id, operation, hash);
+        return finish(id, kind, operation, hash);
     }
     @Transactional
-    public Saved deleted(String id, Version request, boolean deleted, String operation) {
+    public Saved deleted(String kind, String id, Version request, boolean deleted, String operation) {
+        validateKind(kind);
         id(id);
         if (request == null || request.baseVersion() == null) throw invalid();
-        String hash = hash(List.of("deleted", id, deleted, request.baseVersion()));
+        String hash = hash(List.of(FLOWCHART.equals(kind) ? "flowchart-deleted" : "deleted", id, deleted, request.baseVersion()));
         var previous = begin(operation, hash); if (previous != null) return previous;
-        var row = required(id); version(row, request.baseVersion());
+        var row = required(id, kind); version(row, request.baseVersion());
         if (row.deleted() != deleted) mapper.deleted(id, deleted);
-        return finish(id, operation, hash);
+        return finish(id, kind, operation, hash);
     }
 }

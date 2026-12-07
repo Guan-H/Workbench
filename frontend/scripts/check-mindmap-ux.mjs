@@ -16,7 +16,7 @@ try{
   await call('/auth/initialize','POST',{username:'map-ux-it',password:process.env.FEATURE_PASSWORD,setupToken:process.env.FEATURE_SETUP})
   const id=crypto.randomUUID(),document={format:'workbench-mindmap',schemaVersion:1,direction:2,nodeData:{id:'root',topic:'交互验证',children:[{id:'branch',topic:'一个分支',children:[{id:'leaf',topic:'叶节点',children:[]}]}]}}
   await call('/mindmaps/'+id,'PUT',{baseVersion:'0',title:'A 交互导图',document})
-  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'思维导图',exact:true}).click()
+  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'图表',exact:true}).click()
   const maps=page.getByRole('region',{name:'思维导图页面',exact:true}),list=maps.getByLabel('导图列表',{exact:true})
   await list.locator(`[data-map-id="${id}"]`).click()
   const canvas=maps.getByLabel('思维导图画布',{exact:true}),editor=()=>canvas.locator('#input-box'),node=id=>canvas.locator(`[data-nodeid="me${id}"]`)
@@ -53,7 +53,7 @@ try{
   }
   await allBranches('收起全部分支');const collapsed=(await call('/mindmaps/'+id)).document
   assert.ok(collapsed.nodeData.children.every(child=>child.expanded===false))
-  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'思维导图',exact:true}).click()
+  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'图表',exact:true}).click()
   await list.locator(`[data-map-id="${id}"]`).click();await node('root').waitFor()
   assert.deepEqual((await call('/mindmaps/'+id)).document,collapsed);assert.equal(await node('leaf').count(),0)
   await allBranches('展开全部分支');await node('leaf').waitFor()
@@ -70,7 +70,7 @@ try{
     id:`palette-leaf-${index}`,topic:`需要校验连线的第 ${index + 1} 个子节点`,children:[],
   }))})
   await call('/mindmaps/'+id,'PUT',{baseVersion:snapshot.version,title:snapshot.title,document:snapshot.document})
-  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'思维导图',exact:true}).click()
+  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'图表',exact:true}).click()
   await list.locator(`[data-map-id="${id}"]`).click();await node('palette-branch').waitFor()
   const background = id => node(id).evaluate(el=>getComputedStyle(el).backgroundColor)
   assert.equal(await background('root'), 'rgb(38, 54, 75)')
@@ -174,7 +174,7 @@ try{
   assert.equal((await saveAndRead()).document.nodeData.children[0].position, undefined)
   await maps.getByRole('button', {name:'重做',exact:true}).click()
   assert.deepEqual((await saveAndRead()).document.nodeData.children[0].position, freePosition)
-  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'思维导图',exact:true}).click()
+  await page.reload();await page.locator('.global-sidebar').getByRole('button',{name:'图表',exact:true}).click()
   await list.locator(`[data-map-id="${id}"]`).click();await node('branch').waitFor()
   await page.waitForFunction(({x,y})=>{
     const root=document.querySelector('[data-nodeid="meroot"]').getBoundingClientRect()

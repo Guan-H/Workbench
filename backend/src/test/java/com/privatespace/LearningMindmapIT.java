@@ -24,11 +24,19 @@ class LearningMindmapIT {
     private final Path output = Path.of("../frontend/test-results/learning-mindmap-" + UUID.randomUUID()).toAbsolutePath().normalize();
 
     void polishesMindmapInteractions() throws Exception {
+        verifyCanvas("ux");
+    }
+
+    void persistsFlowchartInteractions() throws Exception {
+        verifyCanvas("flowchart");
+    }
+
+    private void verifyCanvas(String phase) throws Exception {
         String url = System.getenv("IT_DB_URL");
         if (url == null || !url.matches("jdbc:mysql://[^/]+/private_space_it(?:\\?.*)?")) throw new IllegalStateException("Isolated private_space_it required");
         try (var socket = new ServerSocket(0)) { frontendPort = socket.getLocalPort(); }
         Files.createDirectories(output);
-        try (var context = start()) { browser(context, "ux"); }
+        try (var context = start()) { browser(context, phase); }
     }
 
     @Test
@@ -63,7 +71,12 @@ class LearningMindmapIT {
     }
     private void browser(ConfigurableApplicationContext context, String phase) throws Exception {
         int port = ((ServletWebServerApplicationContext)context).getWebServer().getPort();
-        var builder = new ProcessBuilder("node", phase.equals("ux") ? "scripts/check-mindmap-ux.mjs" : "scripts/check-learning-mindmap.mjs", phase).directory(Path.of("../frontend").toFile()).inheritIO();
+        String script = switch (phase) {
+            case "ux" -> "check-mindmap-ux.mjs";
+            case "flowchart" -> "check-flowchart-ux.mjs";
+            default -> "check-learning-mindmap.mjs";
+        };
+        var builder = new ProcessBuilder("node", "scripts/" + script, phase).directory(Path.of("../frontend").toFile()).inheritIO();
         builder.environment().put("FEATURE_BACKEND", "http://127.0.0.1:" + port);
         builder.environment().put("FEATURE_PORT", Integer.toString(frontendPort));
         builder.environment().put("FEATURE_OUTPUT", output.toString());

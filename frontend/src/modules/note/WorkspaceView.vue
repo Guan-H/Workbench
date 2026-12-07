@@ -38,7 +38,7 @@ const readingView = ref<{ prepareLeave: () => Promise<boolean> }>()
 const LearningView = defineAsyncComponent({loader:()=>import('../english/LearningView.vue'),loadingComponent:ContentLoading,errorComponent:ContentLoadError,delay:120})
 const AiChatView = defineAsyncComponent({ loader: () => import('../ai/AiChatView.vue'), loadingComponent: ContentLoading, errorComponent: ContentLoadError, delay: 120 })
 const MailboxView = defineAsyncComponent({ loader: () => import('../mailbox/MailboxView.vue'), loadingComponent: ContentLoading, errorComponent: ContentLoadError, delay: 120 })
-const MindmapView = defineAsyncComponent({loader:()=>import('../mindmap/MindmapView.vue'),loadingComponent:ContentLoading,errorComponent:ContentLoadError,delay:120})
+const DiagramWorkspace = defineAsyncComponent({loader:()=>import('../mindmap/DiagramWorkspace.vue'),loadingComponent:ContentLoading,errorComponent:ContentLoadError,delay:120})
 const mindmapView = ref<{prepareLeave:()=>Promise<boolean>;persistDraft:()=>boolean;save:()=>Promise<void>}>()
 const requestedBook = ref<Note>()
 const AddToNovelDialog = defineAsyncComponent(()=>import('../reader/AddToNovelDialog.vue'))
@@ -967,7 +967,7 @@ onBeforeUnmount(() => { ++openSerial; openController?.abort(); window.clearTimeo
         <AButton data-nav="learning" :class="{ active: section === 'learning' }" :aria-current="section === 'learning' ? 'page' : undefined" @click="showLearning"><GraduationCap :size="18" />学习</AButton>
         <AButton data-nav="ai" :class="{ active: section === 'ai' }" :aria-current="section === 'ai' ? 'page' : undefined" @click="showAi"><MessageSquareText :size="18" aria-hidden="true" />AI 聊天</AButton>
         <AButton data-nav="mailbox" :class="{ active: section === 'mailbox' }" :aria-current="section === 'mailbox' ? 'page' : undefined" @click="showMailbox"><Mail :size="18" aria-hidden="true" />邮箱控制台</AButton>
-        <AButton data-nav="mindmap" :class="{ active: section === 'mindmap' }" :aria-current="section === 'mindmap' ? 'page' : undefined" @click="showMindmap"><GitBranch :size="18" />思维导图</AButton>
+        <AButton data-nav="mindmap" :class="{ active: section === 'mindmap' }" :aria-current="section === 'mindmap' ? 'page' : undefined" @click="showMindmap"><GitBranch :size="18" />图表</AButton>
         <AButton data-nav="vault" :class="{ active: section === 'vault' }" :aria-current="section === 'vault' ? 'page' : undefined" @click="showVault"><Shield :size="18" />密码保险库</AButton>
         <AButton data-nav="sync" :class="{ active: section === 'sync' }" :aria-current="section === 'sync' ? 'page' : undefined" @click="showSync"><RefreshCw :size="18" />同步中心</AButton>
         <AButton data-nav="trash" :class="{ active: section === 'notes' && view === 'trash' }" :aria-current="section === 'notes' && view === 'trash' ? 'page' : undefined" @click="switchView('trash')"><Trash2 :size="18" />回收站</AButton>
@@ -989,7 +989,7 @@ onBeforeUnmount(() => { ++openSerial; openController?.abort(); window.clearTimeo
       <header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav = !mobileNav" aria-label="显示导航"><Menu :size="20" /></AButton><span>邮箱控制台</span></div></header>
       <MailboxView />
     </main>
-    <main v-if="section === 'mindmap'" v-content-motion="section" class="home-main mindmap-main"><header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav=!mobileNav" aria-label="显示导航"><Menu :size="20" /></AButton><span>思维导图</span></div></header><MindmapView ref="mindmapView" :username="username" /></main>
+    <main v-if="section === 'mindmap'" v-content-motion="section" class="home-main mindmap-main"><header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav=!mobileNav" aria-label="显示导航"><Menu :size="20" /></AButton><span>图表</span></div></header><DiagramWorkspace ref="mindmapView" :username="username" /></main>
     <main v-if="section === 'reading'" v-content-motion="section" class="home-main">
       <header class="workspace-topbar"><div class="breadcrumb"><AButton type="text" class="icon-button mobile-menu" @click="mobileNav = !mobileNav" title="显示导航" aria-label="显示导航"><Menu :size="20" /></AButton><span>阅读</span></div><span class="private-label"><Shield :size="13" />个人工作空间</span></header>
       <ReadingView ref="readingView" :username="username" :requested-file="requestedBook" @uploaded="bookUploaded" />

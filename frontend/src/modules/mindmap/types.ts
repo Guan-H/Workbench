@@ -1,3 +1,8 @@
+import type { FlowchartDocument } from './flowchart/types';
+
+export type DiagramKind = 'mindmap' | 'flowchart';
+export type DiagramDocument = MapDocument | FlowchartDocument;
+
 export const nodeColors = {
     blue: { label: '蓝色', background: '#e1ebfc', main: '#cadcf5', text: '#1e3b64', accent: '#537fb6' },
     green: { label: '绿色', background: '#dfeee0', main: '#cbe5d0', text: '#254733', accent: '#538367' },
@@ -32,7 +37,7 @@ export interface Mindmap {
     id: string;
     title: string;
     version: string;
-    document: MapDocument | null;
+    document: DiagramDocument | null;
     deleted: boolean;
     updatedAt: string;
 }
@@ -44,7 +49,7 @@ export interface MindmapPage {
 export interface MapWrite {
     baseVersion: string;
     title: string;
-    document: MapDocument;
+    document: DiagramDocument;
 }
 export interface MapSave {
     id: string;

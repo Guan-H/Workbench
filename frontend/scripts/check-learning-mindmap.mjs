@@ -25,7 +25,7 @@ try{
   if(phase==='restart'){
     const result=JSON.parse(await readFile(output+'/result.json','utf8'))
     assert.deepEqual((await call('/mindmaps/'+result.id)).value,result.snapshot)
-    await go('思维导图');await map().getByLabel('搜索导图',{exact:true}).fill(result.snapshot.title);await mapButton(result.id).click();await map().getByLabel('思维导图画布').locator('me-tpc').first().waitFor()
+    await go('图表');await map().getByLabel('搜索导图',{exact:true}).fill(result.snapshot.title);await mapButton(result.id).click();await map().getByLabel('思维导图画布').locator('me-tpc').first().waitFor()
     assert.ok(await map().getByLabel('思维导图画布').textContent().then(text=>text.includes('服务器修改')))
     await go('学习');await page.getByRole('heading',{name:'Aligned test article',exact:true}).waitFor()
     assert.deepEqual(errors,[])
@@ -45,7 +45,7 @@ try{
     await learning.locator('.study-tabs').getByText('个人词库',{exact:true}).click();await learning.locator('.study-word-list li').first().waitFor();assert.equal(await learning.locator('.study-word-list li').count(),3)
     await learning.getByRole('button',{name:/来源 /}).first().click();await page.locator('.english-words li').first().waitFor()
     await page.setViewportSize({width:375,height:844});await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);await page.screenshot({path:output+'/learning-mobile.png',animations:'disabled'});await page.setViewportSize({width:1440,height:1000})
-    await go('思维导图');await map().getByRole('button',{name:'新建导图',exact:true}).click()
+    await go('图表');await map().getByRole('button',{name:'新建导图',exact:true}).click()
     const create=page.getByRole('dialog',{name:'新建思维导图',exact:true});await create.getByLabel('新导图名称',{exact:true}).fill('学习导图')
     const creation=page.waitForResponse(response=>/\/mindmaps\/[a-f0-9-]+$/.test(new URL(response.url()).pathname)&&response.request().method()==='PUT'&&response.ok())
     await create.getByRole('button',{name:'创建并保存',exact:true}).click();const first=await(await creation).json();let snapshot=(await call('/mindmaps/'+first.id)).value
@@ -59,7 +59,7 @@ try{
     snapshot=(await call('/mindmaps/'+first.id)).value
     const document=snapshot.document;document.nodeData.children.push({id:'branch-b',topic:'文章',children:[]})
     assert.equal((await call('/mindmaps/'+first.id,'PUT',{baseVersion:snapshot.version,title:snapshot.title,document})).status,200)
-    await go('学习');await go('思维导图');await mapButton(first.id).click();await canvas.getByText('文章',{exact:true}).waitFor()
+    await go('学习');await go('图表');await mapButton(first.id).click();await canvas.getByText('文章',{exact:true}).waitFor()
     const branchA=canvas.locator('me-tpc').filter({hasText:'词汇'}),branchB=canvas.locator('me-tpc').filter({hasText:'文章'})
     const from=await branchA.boundingBox(),to=await branchB.boundingBox()
     await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();await page.mouse.move(from.x+from.width/2+12,from.y+from.height/2+12,{steps:5});await page.mouse.move(to.x+to.width/2,to.y+to.height/2,{steps:20});await page.waitForTimeout(150);await page.mouse.up()
@@ -79,7 +79,7 @@ try{
     await page.route(lostPattern,async route=>{if(lost&&route.request().method()==='PUT'){lost=false;await route.fetch();await route.abort('failed')}else await route.continue()})
     await map().getByLabel('导图名称',{exact:true}).fill('保存响应丢失测试');await map().locator('.mindmap-title').getByRole('button',{name:'保存',exact:true}).click()
     await map().getByRole('alert').waitFor();const committed=(await call('/mindmaps/'+first.id)).value
-    await page.unroute(lostPattern);page.once('dialog',dialog=>dialog.accept());await page.reload();await go('思维导图');await saved()
+    await page.unroute(lostPattern);page.once('dialog',dialog=>dialog.accept());await page.reload();await go('图表');await saved()
     assert.equal((await call('/mindmaps/'+first.id)).value.version,committed.version,'retry must not create another version')
     // A real competing writer must reject an old editor, preserving its local draft.
     snapshot=(await call('/mindmaps/'+first.id)).value;const changed=structuredClone(snapshot.document);changed.nodeData.topic='服务器修改 <img src=x onerror="window.mapProbe=1">'

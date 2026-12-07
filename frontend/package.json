@@ -20,6 +20,7 @@
   "dependencies": {
     "@codemirror/lang-markdown": "6.5.2",
     "@codemirror/language-data": "6.5.2",
+    "@xyflow/vue": "2.0.3",
     "@zip.js/zip.js": "2.24.0",
     "ant-design-vue": "4.2.6",
     "codemirror": "6.0.2",

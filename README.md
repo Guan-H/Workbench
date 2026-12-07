@@ -7,7 +7,7 @@ Workbench 是可自托管的单用户私人工作台，将笔记、文件、阅�
 - **笔记与文件**：Markdown 编辑、分栏预览、大纲、搜索、收藏、历史版本和回收站；支持目录管理、右键菜单、拖拽、批量导入与选择范围导出。
 - **文档工作区**：TXT 在线编辑、PDF 只读预览；接入 ONLYOFFICE 后可编辑 Word/Excel，旧 DOC/XLS 转换为新格式另存。
 - **书籍阅读**：独立书籍目录，可自定义书名，支持 TXT、EPUB、Markdown 和 PDF。文字书籍提供排版、沉浸和全屏模式；PDF 支持只读浏览、书签和页码恢复。加入书架的文档共用源文件内容。
-- **思维导图**：独立管理纯文本导图，支持节点配色、切换连线样式、拖拽层级和自由摆放，以及折叠、缩放、撤销重做、自动保存、版本冲突保护、回收站及 JSON 导入导出。
+- **图表**：「思维导图」支持分支、配色和节点自由摆放；「流程图」支持开始、步骤、判断、结束节点及有向箭头，可改接两端和手动调整走线。两种图均支持撤销重做、自动保存、版本冲突保护、回收站及 JSON 导入导出。
 - **AI 聊天**：支持多轮流式聊天、会话管理、回答版本和同服务商多账号。服务商 Key 由后端加密保存，支持预设服务商和在网页配置的公网兼容服务。 [AI 配置说明](docs/DEVELOPMENT.md#本地-ai-联调)
 - **邮箱控制台**支持阿里邮箱、Gmail、QQ 邮箱和 iCloud 邮箱，默认只读同步 IMAP 开放的全部文件夹。支持历史补收、按文件夹和收件地址筛选、验证码复制。启用独立生成器后可在服务器批量创建 iCloud 隐藏邮件地址。可在确认目标域名后打开 SheerID 邮件验证链接。 [邮箱接入说明](docs/DEVELOPMENT.md#邮箱控制台)
 - **Windows 同步**：通过配对连接服务器，支持全库或指定目录同步、文件改名跟随、增量同步及手动冲突处理。
@@ -18,7 +18,7 @@ Workbench 是可自托管的单用户私人工作台，将笔记、文件、阅�
 
 ## 技术组成
 
-- 前端：Vue 3、TypeScript、Ant Design Vue 4、CodeMirror、Markdown-it、PDF.js、Mind Elixir。
+- 前端：Vue 3、TypeScript、Ant Design Vue 4、CodeMirror、Markdown-it、PDF.js、Mind Elixir、Vue Flow。
 - 后端：Java 17、Spring Boot、MyBatis、Flyway，包名为 `com.privatespace`。
 - 数据库：MySQL 8.4；普通文件对象保存于独立持久化目录或 Docker 卷。
 - 同步助手：Python、Tkinter，面向 Windows。
