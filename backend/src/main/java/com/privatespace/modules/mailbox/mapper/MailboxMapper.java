@@ -221,6 +221,14 @@ public interface MailboxMapper {
             """)
     void clearLocalMessages(int owner, List<String> ids);
 
+    @Delete("""
+            <script>
+            DELETE FROM mailbox_message WHERE owner_id = #{owner} AND id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    int deleteMessages(int owner, List<Long> ids);
+
     @Update("""
             UPDATE mailbox_account SET uid_validity = #{validity}, last_uid = #{uid},
                                        last_checked_at = UTC_TIMESTAMP(6), connection_error = NULL
@@ -292,7 +300,7 @@ public interface MailboxMapper {
     @Select("SELECT " + MESSAGE_FIELDS + " FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.id = #{id}")
     MailboxMessageSummary summary(int owner, long id);
 
-    @Select("SELECT " + MESSAGE_FIELDS + ", m.body, m.raw_message, m.detail_status, m.verification_links "
+    @Select("SELECT " + MESSAGE_FIELDS + ", m.body, IF(#{includeSource}, m.raw_message, NULL) AS raw_message, m.detail_status, m.verification_links "
             + "FROM mailbox_message m WHERE m.owner_id = #{owner} AND m.id = #{id}")
-    MailboxMessageEntity detail(int owner, long id);
+    MailboxMessageEntity detail(int owner, long id, boolean includeSource);
 }

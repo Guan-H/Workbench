@@ -19,10 +19,11 @@ public interface MailboxService {
     void remove(int owner, String id, boolean deleteHistory);
     void removeAccounts(int owner, List<String> ids, boolean deleteHistory);
     void clearLocalMessages(int owner, String id);
+    int deleteMessages(int owner, List<String> ids);
     void backfill(int owner, String id, boolean latest);
     void setListening(int owner, boolean listening, String accountId, boolean resumeScope);
     void setAccountListening(int owner, String id, boolean listening);
-    void refresh(int owner);
+    void refresh(int owner, String accountId);
     HistoryResponse history(int owner, String accountId, String recipient, String folder, int page, int pageSize);
-    DetailResponse detail(int owner, long id);
+    DetailResponse detail(int owner, long id, boolean includeSource);
 }

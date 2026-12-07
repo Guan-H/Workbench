@@ -38,7 +38,7 @@ final class MailContent {
     private static final int MAX_BODY_CHARS = 250_000;
 
     record Decoded(String sender, String subject, List<String> recipients,
-                   String body, String code, List<String> verificationLinks) {}
+                   String body, String code, List<String> verificationLinks, List<String> deliveryRecipients) {}
 
     private final List<String> plain = new ArrayList<>();
     private final List<String> htmlText = new ArrayList<>();
@@ -49,7 +49,10 @@ final class MailContent {
         MailContent content = new MailContent();
         Message message = oversized ? envelope : new MimeMessage(session, new ByteArrayInputStream(raw));
         if (!oversized) content.visit(message, 0);
-        List<String> recipients = recipients(message, loginAddress);
+        Set<String> delivered = deliveryRecipients(message);
+        Set<String> recipients = new LinkedHashSet<>(delivered);
+        addAddresses(recipients, message.getAllRecipients());
+        if (recipients.isEmpty()) recipients.add(loginAddress);
         String plainBody = String.join("\n\n", content.plain).strip();
         String htmlBody = String.join("\n\n", content.htmlText).strip();
         String body = plainBody.isBlank() ? htmlBody : plainBody;
@@ -57,8 +60,8 @@ final class MailContent {
         if (code == null) code = nearestCode(htmlBody, false);
         if (code == null) code = nearestCode(body, true);
         return new Decoded(limit(formatAddress(message.getFrom()), 1024),
-                limit(message.getSubject(), 1024), recipients, limit(body, MAX_BODY_CHARS),
-                code, content.links.stream().limit(20).toList());
+                limit(message.getSubject(), 1024), List.copyOf(recipients), limit(body, MAX_BODY_CHARS),
+                code, content.links.stream().limit(20).toList(), List.copyOf(delivered));
     }
 
     private void visit(Part part, int depth) throws MessagingException, IOException {
@@ -136,7 +139,7 @@ final class MailContent {
         return standalone.find() ? standalone.group(1) : null;
     }
 
-    private static List<String> recipients(Message message, String loginAddress) throws MessagingException {
+    private static Set<String> deliveryRecipients(Message message) throws MessagingException {
         Set<String> result = new LinkedHashSet<>();
         for (String header : DELIVERY_HEADERS) {
             String[] values = message.getHeader(header);
@@ -149,9 +152,7 @@ final class MailContent {
                 }
             }
         }
-        addAddresses(result, message.getAllRecipients());
-        if (result.isEmpty()) result.add(loginAddress);
-        return List.copyOf(result);
+        return result;
     }
 
     private static void addAddresses(Set<String> result, Address[] addresses) {

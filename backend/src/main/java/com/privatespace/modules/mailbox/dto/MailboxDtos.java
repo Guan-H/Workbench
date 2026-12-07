@@ -2,6 +2,7 @@ package com.privatespace.modules.mailbox.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
@@ -49,6 +50,11 @@ public final class MailboxDtos {
 
     public record RemoveAccountsRequest(@NotNull @Size(min = 1, max = 1000) List<@NotBlank @Size(max = 36) String> ids,
                                         Boolean deleteHistory) {}
+
+    public record DeleteMessagesRequest(
+            @NotNull @Size(min = 1, max = 1000) List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> ids) {}
+
+    public record DeleteMessagesResponse(int deleted) {}
 
     public record NewArrival(String accountId, String messageId) {}
 

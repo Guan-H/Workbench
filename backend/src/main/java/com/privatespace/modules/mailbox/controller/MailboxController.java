@@ -4,6 +4,8 @@ import com.privatespace.modules.auth.service.AuthService;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.AccountMonitorRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.CreateRequest;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.DeleteMessagesRequest;
+import com.privatespace.modules.mailbox.dto.MailboxDtos.DeleteMessagesResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.DetailResponse;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.EnabledRequest;
 import com.privatespace.modules.mailbox.dto.MailboxDtos.HistoryResponse;
@@ -119,8 +121,8 @@ public class MailboxController {
 
     @PostMapping("/refresh")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void refresh(Principal principal) {
-        mailbox.refresh(owner(principal));
+    public void refresh(Principal principal, @RequestParam(required = false) String accountId) {
+        mailbox.refresh(owner(principal), accountId);
     }
 
     @GetMapping("/messages")
@@ -132,9 +134,15 @@ public class MailboxController {
     }
 
     @GetMapping("/messages/{id}")
-    public DetailResponse message(Principal principal, @PathVariable long id, HttpServletResponse response) {
+    public DetailResponse message(Principal principal, @PathVariable long id,
+                                  @RequestParam(defaultValue = "true") boolean includeSource, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return mailbox.detail(owner(principal), id);
+        return mailbox.detail(owner(principal), id, includeSource);
+    }
+
+    @PostMapping("/messages/batch-delete")
+    public DeleteMessagesResponse deleteMessages(Principal principal, @Valid @RequestBody DeleteMessagesRequest request) {
+        return new DeleteMessagesResponse(mailbox.deleteMessages(owner(principal), request.ids()));
     }
 
     private int owner(Principal principal) {

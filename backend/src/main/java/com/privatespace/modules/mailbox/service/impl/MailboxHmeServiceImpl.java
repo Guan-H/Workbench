@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class MailboxHmeServiceImpl implements MailboxHmeService {
     private static final Logger LOG = LoggerFactory.getLogger(MailboxHmeServiceImpl.class);
     private static final Set<String> IN_PROGRESS = Set.of("queued", "waiting", "auth_required");
-    private static final Set<String> POOL_FILTERS = Set.of("all", "review", "claimed");
+    private static final Set<String> POOL_FILTERS = Set.of("all", "review", "available", "claimed", "awaiting", "consumed");
     private static final String ENCRYPTION_CONTEXT = "icloud-hme";
     private final MailboxHmeMapper mapper;
     private final MailboxMapper mailbox;
@@ -89,7 +89,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 // The same request may have taken the last address between the two reads.
                 existing = mapper.claimedByRequest(owner, requestId);
                 if (existing != null) return existing;
-                throw new ApiException(409, "HME_POOL_EMPTY", "暂无可领取地址，请先生成或确认可用的旧地址。");
+                throw new ApiException(409, "HME_POOL_EMPTY", "暂无可使用地址，请先生成或确认可用的旧地址。");
             }
             try {
                 // Selection can race. The update claims one still-eligible row and the request ID is unique per owner.
@@ -268,12 +268,18 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
 
     private void deferFailure(MailboxHmeJob due, String token, String error, int retryAfter) {
         if ("rate_limited".equals(error)) {
-            int delay = retryAfter > 0 ? Math.max(30, Math.min(retryAfter, 86400)) : 1800;
-            mapper.defer(due.id(), token, "waiting", error, due.failures(), delay);
+            mapper.deferRateLimited(due.id(), token, rateLimitDelaySeconds(due.rateLimitDelaySeconds(), retryAfter));
             return;
         }
         int failures = due.failures() + 1;
         mapper.defer(due.id(), token, failures < 3 ? "waiting" : "failed", error, failures, 30 * failures);
+    }
+
+    static int rateLimitDelaySeconds(int previousDelay, int retryAfter) {
+        int minimum = retryAfter > 0 ? Math.max(30, retryAfter) : 1800;
+        // Bound the local backoff while honoring longer delays given by Apple.
+        int backoff = (int) Math.min(4 * 3600L, 2L * previousDelay);
+        return Math.max(minimum, backoff);
     }
 
     private MailboxHmeConnection requireConnection(int owner) {

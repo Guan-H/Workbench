@@ -1,0 +1,91 @@
+.mailbox-surface {
+  --mail-ink: #182337;
+  --mail-muted: #536179;
+  --mail-border: #dbe3ef;
+  --mail-blue: #0061c9;
+  --mail-blue-hover: #004fa7;
+  --mail-blue-tint: #eaf3ff;
+  --mail-violet: #6340a1;
+  --mail-violet-tint: #f3edff;
+  --mail-green: #146747;
+  --mail-green-tint: #e3f7ed;
+  --mail-amber: #864916;
+  --mail-amber-tint: #fff1de;
+  --mail-page-background: linear-gradient(145deg, #edf3ff 0%, #f9fbfe 43%, #f2eef9 100%);
+  --mail-account-heading: linear-gradient(135deg, var(--mail-violet-tint), #fff 75%);
+  --mail-code-background: linear-gradient(123deg, #dbeaff, #ecf2ff 47%, #eee8ff);
+  --mail-code-border: #cfddf6;
+  --mail-code-ink: #1b3370;
+  --mail-row-hover: #f4f8ff;
+  --mail-card-radius: 18px;
+}
+
+.mailbox-surface :where(.mail-card) {
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--mail-border);
+  border-radius: var(--mail-card-radius);
+  background: #fff;
+  box-shadow: 0 4px 16px rgb(33 54 96 / 5%);
+}
+
+.mailbox-surface :focus-visible { outline-color: var(--mail-blue); }
+.mailbox-surface .mail-primary-button.ant-btn:not(:disabled) {
+  border-color: var(--mail-blue);
+  background: var(--mail-blue);
+  color: #fff;
+}
+.mailbox-surface .mail-primary-button.ant-btn:not(:disabled):hover {
+  border-color: var(--mail-blue-hover);
+  background: var(--mail-blue-hover);
+  color: #fff;
+}
+
+.mailbox-surface .mail-row-mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  color: var(--mail-blue);
+  background: var(--mail-blue-tint);
+}
+
+.mailbox-surface :where(.mail-code-digits) {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  max-width: 460px;
+  gap: clamp(4px, 1.2vw, 9px);
+  margin: 13px 0 11px;
+}
+.mailbox-surface .mail-code-digits span {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 5px 0 6px;
+  border: 1px solid #fff;
+  border-radius: var(--mail-code-digit-radius, 12px);
+  background: rgb(255 255 255 / 82%);
+  color: var(--mail-code-ink);
+  box-shadow: 0 2px 5px rgb(40 67 127 / 8%);
+  font-family: inherit;
+  font-size: var(--mail-code-digit-size, clamp(2.25rem, 4.5vw, 3.4rem));
+  line-height: 1.16;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mailbox-surface .mail-folder-badge {
+  display: inline-block;
+  max-width: 52%;
+  padding: 2px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--mail-green-tint);
+  color: var(--mail-green);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mailbox-surface .mail-folder-badge.is-spam { background: var(--mail-amber-tint); color: var(--mail-amber); }

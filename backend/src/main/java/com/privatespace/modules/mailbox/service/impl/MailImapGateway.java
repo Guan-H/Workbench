@@ -57,7 +57,7 @@ final class MailImapGateway {
 
     record Cursor(long uidValidity, long lastUid) {}
 
-    record Incoming(long uid, Instant receivedAt, MailContent.Decoded content, byte[] raw, String detailStatus) {}
+    record Incoming(long uid, Instant receivedAt, boolean hasImapArrivalTime, MailContent.Decoded content, byte[] raw, String detailStatus) {}
 
     record ReadBatch(long lastUid, List<Incoming> messages) {}
 
@@ -374,7 +374,8 @@ final class MailImapGateway {
 
         private Incoming read(long uid, IMAPMessage message) throws MessagingException, IOException {
             Date received = message.getReceivedDate();
-            Instant time = received == null ? Instant.now() : received.toInstant();
+            boolean hasImapArrivalTime = received != null;
+            Instant time = hasImapArrivalTime ? received.toInstant() : Instant.now();
             byte[] raw;
             if (message.getSize() <= MAX_RAW_BYTES) {
                 message.setPeek(true);
@@ -385,14 +386,14 @@ final class MailImapGateway {
                 raw = null;
             }
             if (raw == null || raw.length > MAX_RAW_BYTES) {
-                return new Incoming(uid, time, MailContent.decode(session, null, message, address, true),
+                return new Incoming(uid, time, hasImapArrivalTime, MailContent.decode(session, null, message, address, true),
                         null, "too-large");
             }
             try {
-                return new Incoming(uid, time, MailContent.decode(session, raw, message, address, false),
+                return new Incoming(uid, time, hasImapArrivalTime, MailContent.decode(session, raw, message, address, false),
                         raw, "available");
             } catch (MessagingException | IOException | RuntimeException malformed) {
-                return new Incoming(uid, time, MailContent.decode(session, null, message, address, true),
+                return new Incoming(uid, time, hasImapArrivalTime, MailContent.decode(session, null, message, address, true),
                         raw, "decode-failed");
             }
         }

@@ -24,7 +24,7 @@ public final class MailboxHmeDtos {
         }
     }
 
-    public record GenerateRequest(@NotBlank @Size(max = 64) String label, @Min(1) @Max(20) int count) {}
+    public record GenerateRequest(@NotBlank @Size(max = 64) String label, @Min(1) @Max(50) int count) {}
 
     public record ClaimRequest(@NotNull UUID requestId, @Size(max = 160) String note) {}
 
@@ -37,7 +37,7 @@ public final class MailboxHmeDtos {
                       String error, Instant nextAttemptAt) {}
 
     public record Alias(String address, String mailboxId, Instant createdAt, String poolState,
-                        Instant claimedAt, String claimNote) {}
+                        Instant claimedAt, String claimNote, Instant consumedAt) {}
 
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
                          Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}

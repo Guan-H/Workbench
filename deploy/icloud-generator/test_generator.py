@@ -1,5 +1,7 @@
 import http.client
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import patch
 
 import generator
@@ -37,6 +39,14 @@ class GeneratorSecurityTest(unittest.TestCase):
                 generator.hme_result(payload)
             self.assertEqual(error.exception.code, "rate_limited")
             self.assertEqual(error.exception.retry_after, 120)
+
+    def test_retry_after_supports_seconds_and_http_date(self):
+        future = datetime.now(timezone.utc) + timedelta(minutes=5)
+        self.assertEqual(generator.retry_after_seconds(" 42 "), 42)
+        self.assertIsNone(generator.retry_after_seconds("unknown"))
+        wait = generator.retry_after_seconds(format_datetime(future, usegmt=True))
+        self.assertGreater(wait, 290)
+        self.assertLessEqual(wait, 300)
 
     def test_account_prefers_the_apple_service_hostname_over_user_partition(self):
         account = {

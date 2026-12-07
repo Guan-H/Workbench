@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
@@ -15,22 +16,26 @@ public interface MailboxHmeMapper {
     String CONNECTION = "SELECT owner_id, mailbox_id, region, apple_identity, apple_partition, credential, needs_auth"
             + " FROM mailbox_hme_connection WHERE owner_id = #{owner}";
     String JOB = "SELECT id, owner_id, mailbox_id, apple_identity, region, label, requested_count, completed_count, state, error,"
-            + " candidate, reserve_started, failures, next_attempt_at, lease_token FROM mailbox_hme_job";
+            + " candidate, reserve_started, failures, rate_limit_delay_seconds, next_attempt_at, lease_token FROM mailbox_hme_job";
     String ALIAS = """
             SELECT a.address, a.mailbox_id, a.created_at,
-                CASE WHEN a.claimed_at IS NOT NULL THEN 'claimed'
+                CASE WHEN a.consumed_at IS NOT NULL THEN 'consumed'
+                     WHEN a.claimed_at IS NOT NULL THEN 'claimed'
                      WHEN NOT a.pool_ready THEN 'review'
                      ELSE 'available' END AS pool_state,
-                a.claimed_at, a.claim_note
+                a.claimed_at, a.claim_note, a.consumed_at
             FROM mailbox_hme_address a
-            """;
-    String POOL_FILTER = """
-            <if test="filter == 'review'">AND a.pool_ready = FALSE</if>
-            <if test="filter == 'claimed'">AND a.claimed_at IS NOT NULL</if>
             """;
     String HAS_MAILBOX = """
             EXISTS (SELECT 1 FROM mailbox_account m WHERE m.owner_id = a.owner_id AND m.id = a.mailbox_id)
             """;
+    String POOL_FILTER = """
+            <if test="filter == 'review'">AND a.pool_ready = FALSE</if>
+            <if test="filter == 'claimed'">AND a.claimed_at IS NOT NULL</if>
+            <if test="filter == 'awaiting'">AND a.claimed_at IS NOT NULL AND a.consumed_at IS NULL</if>
+            <if test="filter == 'consumed'">AND a.consumed_at IS NOT NULL</if>
+            <if test="filter == 'available'">AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND
+            """ + HAS_MAILBOX + "</if>";
     String CAN_CLAIM = "a.owner_id = #{owner} AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND " + HAS_MAILBOX;
 
     @Select(CONNECTION)
@@ -89,7 +94,7 @@ public interface MailboxHmeMapper {
 
     @Update("""
             UPDATE mailbox_hme_job SET state = IF(completed_count + 1 >= requested_count, 'complete', 'queued'),
-              completed_count = completed_count + 1, candidate = NULL, reserve_started = FALSE, failures = 0,
+                completed_count = completed_count + 1, candidate = NULL, reserve_started = FALSE, failures = 0, rate_limit_delay_seconds = 0,
               error = NULL, lease_token = NULL, lease_until = NULL, next_attempt_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND lease_token = #{token}
             """)
@@ -101,6 +106,14 @@ public interface MailboxHmeMapper {
             WHERE id = #{id} AND lease_token = #{token}
             """)
     void defer(String id, String token, String state, String error, int failures, int delay);
+
+    @Update("""
+            UPDATE mailbox_hme_job SET state = 'waiting', error = 'rate_limited',
+                rate_limit_delay_seconds = #{delay},
+                next_attempt_at = TIMESTAMPADD(SECOND, #{delay}, UTC_TIMESTAMP(6)), lease_token = NULL, lease_until = NULL
+            WHERE id = #{id} AND lease_token = #{token}
+            """)
+    void deferRateLimited(String id, String token, int delay);
 
     @Update("""
             UPDATE mailbox_hme_job SET state = 'queued', error = NULL, failures = 0, next_attempt_at = UTC_TIMESTAMP(6)
@@ -124,7 +137,8 @@ public interface MailboxHmeMapper {
     void insertAddress(MailboxHmeJob job);
 
     @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + POOL_FILTER + """
-            ORDER BY <if test="filter == 'claimed'">a.claimed_at DESC,</if> a.created_at DESC, a.address
+            ORDER BY <if test="filter == 'claimed' or filter == 'awaiting'">a.claimed_at DESC,</if>
+                <if test="filter == 'consumed'">a.consumed_at DESC,</if> a.created_at DESC, a.address
             LIMIT 15 OFFSET #{offset}
             </script>
             """)
@@ -149,6 +163,17 @@ public interface MailboxHmeMapper {
             WHERE a.address = #{address} AND
             """ + CAN_CLAIM)
     int claimAddress(int owner, String address, String requestId, String note);
+
+    @Update("""
+            <script>
+            UPDATE mailbox_hme_address SET consumed_at = #{receivedAt}
+            WHERE owner_id = #{owner} AND mailbox_id = #{mailboxId} AND consumed_at IS NULL
+              AND claimed_at &lt; #{receivedAt}
+              AND address IN
+              <foreach collection="recipients" item="recipient" open="(" separator="," close=")">#{recipient}</foreach>
+            </script>
+            """)
+    void consumeMatching(int owner, String mailboxId, List<String> recipients, LocalDateTime receivedAt);
 
     @Update("""
             <script>

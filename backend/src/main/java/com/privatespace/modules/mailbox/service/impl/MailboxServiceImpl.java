@@ -210,6 +210,17 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
+    public int deleteMessages(int owner, List<String> ids) {
+        List<Long> selected;
+        try {
+            selected = ids.stream().map(Long::valueOf).distinct().sorted().toList();
+        } catch (NumberFormatException invalid) {
+            throw new ApiException(400, "MAIL_INVALID_MESSAGE_ID", "邮件编号无效，请刷新后重试。");
+        }
+        return mapper.deleteMessages(owner, selected);
+    }
+
+    @Override
     public void backfill(int owner, String id, boolean latest) {
         if (!cipher.ready()) throw MailCredentialCipher.unavailable();
         boolean started = Boolean.TRUE.equals(transactions.execute(status -> {
@@ -283,9 +294,17 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
-    public void refresh(int owner) {
+    public void refresh(int owner, String accountId) {
         if (!cipher.ready()) throw MailCredentialCipher.unavailable();
-        poller.request(owner, true);
+        if (accountId != null) {
+            var account = owned(owner, accountId);
+            requireBackfillStopped(account);
+            var monitor = mapper.monitor(owner);
+            if (!account.enabled() || monitor == null || !monitor.includes(account)) {
+                throw new ApiException(409, "MAIL_REFRESH_OUT_OF_SCOPE", "该邮箱当前不在收取范围内，可在邮箱账号列表启用监听。");
+            }
+        }
+        poller.request(owner, true, accountId);
     }
 
     @Override
@@ -305,8 +324,8 @@ public class MailboxServiceImpl implements MailboxService {
     }
 
     @Override
-    public DetailResponse detail(int owner, long id) {
-        var entity = mapper.detail(owner, id);
+    public DetailResponse detail(int owner, long id, boolean includeSource) {
+        var entity = mapper.detail(owner, id, includeSource);
         if (entity == null) throw new ApiException(404, "MAIL_NOT_FOUND", "邮件不存在。");
         var message = message(new MailboxMessageSummary(entity.id(), entity.receivedAt(), entity.sender(),
                 entity.subject(), entity.recipient(), entity.recipients(), entity.code(), entity.sourceFolder(),

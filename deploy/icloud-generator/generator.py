@@ -3,15 +3,19 @@
 import hmac
 import http.client
 import json
+import math
 import os
 import re
 import ssl
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
 REGIONS = {"global": "icloud.com", "china": "icloud.com.cn"}
 MAX_RESPONSE = 2 * 1024 * 1024
+MAX_RETRY_SECONDS = 2_147_483_647
 TLS = ssl.create_default_context()
 PARTITION = re.compile(r"[0-9]{1,4}")
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]{1,189}")
@@ -36,6 +40,21 @@ def apple_host(region, partition=None):
     return f"p{partition}-maildomainws.{suffix}"
 
 
+def retry_after_seconds(value):
+    value = value.strip()
+    if value.isascii() and value.isdigit():
+        digits = value.lstrip("0") or "0"
+        return MAX_RETRY_SECONDS if len(digits) > 10 else min(int(digits), MAX_RETRY_SECONDS)
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=timezone.utc)
+        wait = math.ceil((retry_at - datetime.now(timezone.utc)).total_seconds())
+        return min(wait, MAX_RETRY_SECONDS) if wait > 0 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def apple_request(region, cookie, method, path, *, partition=None, payload=None):
     host = apple_host(region, partition)
     origin = f"https://www.{REGIONS[region]}"
@@ -53,8 +72,7 @@ def apple_request(region, cookie, method, path, *, partition=None, payload=None)
         connection.request(method, path, json.dumps(payload) if payload is not None else None, headers)
         response = connection.getresponse()
         if response.status == 429:
-            value = response.getheader("Retry-After", "")
-            raise AppleError("rate_limited", int(value) if value.isascii() and value.isdigit() and len(value) < 9 else None)
+            raise AppleError("rate_limited", retry_after_seconds(response.getheader("Retry-After", "")))
         if response.status in (401, 403, 421, 450):
             raise AppleError("auth_required")
         if not 200 <= response.status < 300:
@@ -124,7 +142,7 @@ def hme_result(data):
         error = {}
     if str(error.get("errorCode", error.get("code", number))) == "-41015":
         delay = error.get("retryAfter", data.get("retryAfter"))
-        raise AppleError("rate_limited", int(delay) if isinstance(delay, (int, float)) and 0 < delay < 86400 else None)
+        raise AppleError("rate_limited", math.ceil(delay) if type(delay) in (int, float) and 0 < delay <= MAX_RETRY_SECONDS else None)
     message = str(error.get("errorMessage", error.get("message", data.get("reason", "")))).lower()
     if "webauth" in message or "not authenticated" in message or "session expired" in message:
         raise AppleError("auth_required")

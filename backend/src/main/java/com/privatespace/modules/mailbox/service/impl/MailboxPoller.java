@@ -83,10 +83,15 @@ final class MailboxPoller {
     }
 
     void request(int owner, boolean manual) {
+        request(owner, manual, null);
+    }
+
+    void request(int owner, boolean manual, String accountId) {
         if (!cipher.ready()) return;
         MailboxMonitorEntity monitor = mapper.monitor(owner);
         if (monitor == null || (!manual && !monitor.listening())) return;
         for (MailboxAccountEntity account : mapper.accounts(owner)) {
+            if (accountId != null && !accountId.equals(account.id())) continue;
             if (!account.enabled() || !monitor.includes(account)) continue;
             for (JobKey key : keys(account)) dispatch(key, account, monitor, manual);
         }
@@ -412,15 +417,22 @@ final class MailboxPoller {
         Set<String> configured = new HashSet<>(account.aliases().lines().toList());
         configured.add(account.email());
         List<String> recipients = content.recipients();
-        List<String> generated = recipients.size() > 1 ? hme.matchRecipients(account.ownerId(), account.id(), recipients) : List.of();
+        List<String> generated = hme.matchRecipients(account.ownerId(), account.id(), recipients);
         String recipient = recipients.stream().filter(generated::contains).findFirst()
                 .orElseGet(() -> recipients.stream().filter(configured::contains).findFirst().orElse(recipients.get(0)));
+        LocalDateTime receivedAt = LocalDateTime.ofInstant(incoming.receivedAt(), ZoneOffset.UTC);
         mapper.insertMessage(account.ownerId(), account.id(), source.id(), cursor.path(), cursor.validity(), incoming.uid(),
-                LocalDateTime.ofInstant(incoming.receivedAt(), ZoneOffset.UTC), content.sender(), content.subject(),
+                receivedAt, content.sender(), content.subject(),
                 recipient, String.join("\n", content.recipients()), content.code(), content.body(), incoming.raw(),
                 incoming.detailStatus(), String.join("\n", content.verificationLinks()), newArrival);
         long id = mapper.messageId(account.ownerId(), account.id(), cursor.path(), cursor.validity(), incoming.uid());
         for (String address : content.recipients()) mapper.insertRecipient(account.ownerId(), id, address);
+        // Sent and draft copies can share the same To header. Other folders need explicit delivery evidence.
+        List<String> delivered = source == MailFolder.OTHER
+                ? generated.stream().filter(content.deliveryRecipients()::contains).toList() : generated;
+        if (incoming.hasImapArrivalTime() && !delivered.isEmpty()) {
+            hme.consumeMatching(account.ownerId(), account.id(), delivered, receivedAt);
+        }
     }
 
     private void retire(JobKey key, Job job) {

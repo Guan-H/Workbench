@@ -70,12 +70,13 @@ export interface HiddenMailAddress {
   address: string
   mailboxId: string
   createdAt: string
-  poolState: 'review' | 'available' | 'claimed'
+  poolState: 'review' | 'available' | 'claimed' | 'consumed'
   claimedAt: string | null
   claimNote: string | null
+  consumedAt: string | null
 }
 
-export type HiddenMailPoolFilter = 'all' | 'review' | 'claimed'
+export type HiddenMailPoolFilter = 'all' | 'review' | 'available' | 'awaiting' | 'consumed'
 
 export interface HiddenMailStatus {
   available: boolean
@@ -133,13 +134,16 @@ export const mailboxApi = {
   retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
   status: (accountId: string, recipient: string, signal: AbortSignal) =>
     api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
-  history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal) => {
+  history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal, pageSize?: number) => {
     const params = query(accountId, recipient)
     if (folder) params.set('folder', folder)
     params.set('page', String(page))
+    if (pageSize) params.set('pageSize', String(pageSize))
     return api<MailHistory>(`/mailbox/messages?${params}`, { signal })
   },
-  detail: (id: string, signal: AbortSignal) => api<MailDetail>(messagePath(id), { signal }),
+  detail: (id: string, signal: AbortSignal, includeSource = true) =>
+    api<MailDetail>(includeSource ? messagePath(id) : `${messagePath(id)}?includeSource=false`, { signal }),
+  deleteMessages: (ids: string[]) => api<{ deleted: number }>('/mailbox/messages/batch-delete', { method: 'POST', body: JSON.stringify({ ids }) }),
   add: (body: { provider: MailProvider; email: string; aliases: string[]; credential: string; watchSpam: boolean; includeHistory: boolean; syncAllFolders: boolean }) =>
     api<MailboxAccount>('/mailbox/accounts', { method: 'POST', body: JSON.stringify(body) }),
   edit: (id: string, body: { aliases: string[]; credential?: string; watchSpam: boolean; syncAllFolders: boolean }) =>
@@ -162,7 +166,7 @@ export const mailboxApi = {
   accountMonitor: (id: string, listening: boolean) => apiResponse(`${accountPath(id)}/monitor`, {
     method: 'PUT', body: JSON.stringify({ listening }),
   }),
-  refresh: () => apiResponse('/mailbox/refresh', { method: 'POST' }),
+  refresh: (accountId?: string) => apiResponse(accountId ? `/mailbox/refresh?${query(accountId, '')}` : '/mailbox/refresh', { method: 'POST' }),
 }
 
 export function mailboxError(error: unknown) {
