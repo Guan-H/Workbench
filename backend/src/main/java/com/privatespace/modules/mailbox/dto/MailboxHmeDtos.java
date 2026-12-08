@@ -28,16 +28,17 @@ public final class MailboxHmeDtos {
 
     public record ClaimRequest(@NotNull UUID requestId, @Size(max = 160) String note) {}
 
-    public record AddToPoolRequest(@NotNull @Size(min = 1, max = 1000)
+    public record PoolAddressesRequest(@NotNull @Size(min = 1, max = 1000)
                                   List<@NotBlank @Email @Size(max = 254) String> addresses) {}
 
     public record AddedToPool(int added) {}
+    public record MarkedUsed(int marked) {}
 
     public record Job(String id, String label, int requestedCount, int completedCount, String state,
                       String error, Instant nextAttemptAt) {}
 
     public record Alias(String address, String mailboxId, Instant createdAt, String poolState,
-                        Instant claimedAt, String claimNote, Instant consumedAt) {}
+                        Instant claimedAt, String claimNote, Instant consumedAt, String consumptionSource) {}
 
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
                          Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}

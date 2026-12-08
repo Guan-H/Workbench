@@ -6,6 +6,7 @@ import com.icegreen.greenmail.util.GreenMail;
 import com.icegreen.greenmail.util.ServerSetup;
 import com.privatespace.modules.mailbox.entity.MailboxHmeConnection;
 import com.privatespace.modules.mailbox.mapper.MailboxHmeMapper;
+import db.migration.V53__backfill_sheerid_alias_usage;
 import jakarta.mail.Folder;
 import jakarta.mail.Message;
 import jakarta.mail.Session;
@@ -344,6 +345,7 @@ class MailboxConsoleIT {
         verifyLocalMailboxOperations();
         verifyAliasConsumption();
         verifyAliasBatchProgress();
+        verifySheerIdAliasUsage();
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
     }
 
@@ -442,6 +444,91 @@ class MailboxConsoleIT {
         assertThat(total(alias)).isZero();
         assertThat(require("POST", pool + "/pool/claim", Map.of("requestId", requestId), 200)).isEqualTo(consumed);
         System.out.println("PASS: IMAP delivery alone consumes a claim after its timestamp, and removal of the mail preserves consumption.");
+    }
+
+    private void verifySheerIdAliasUsage() throws Exception {
+        String mailbox = "sheerid-usage@workbench.test";
+        String historyAlias = "sheerid-history@private.icloud.com";
+        String newAlias = "sheerid-new@private.icloud.com";
+        String sentAlias = "sheerid-sent@private.icloud.com";
+        String manualAlias = "sheerid-manual@private.icloud.com";
+        String pool = "/mailbox/hide-my-email";
+        first.setUser(mailbox, mailbox, SECRET);
+
+        var archived = message(mailbox, "归档中的 SheerID 来信", "原始收件人见投递头", false);
+        archived.setFrom(new InternetAddress("Verify@SheerID.com", "SheerID Verification"));
+        archived.setHeader("X-Original-To", historyAlias);
+        appendFolder(mailbox, "Archive", true, archived);
+        var sent = message(sentAlias, "已发送的副本", "只有 To 头", false);
+        sent.setFrom(new InternetAddress("verify@sheerid.com"));
+        sent.removeHeader("Delivered-To");
+        appendFolder(mailbox, "Sent", true, sent);
+        String id = require("POST", "/mailbox/accounts", Map.of("provider", "alibaba", "email", mailbox,
+                "credential", SECRET, "includeHistory", true, "syncAllFolders", true), 201).path("id").asString();
+        until(() -> total(historyAlias) == 1 && total(sentAlias) == 1);
+        registerFixtureAlias(id, historyAlias, true);
+        registerFixtureAlias(id, sentAlias);
+        registerFixtureAlias(id, manualAlias, true);
+        registerFixtureAlias(id, newAlias, true);
+
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '53' AND success", Integer.class)).isOne();
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            V53__backfill_sheerid_alias_usage.backfill(connection);
+        }
+        assertThat(hme.countAddresses(1, "review")).isPositive();
+        assertThat(jdbc.queryForObject("SELECT consumption_source FROM mailbox_hme_address WHERE address = ?",
+                String.class, historyAlias)).isEqualTo("sheerid");
+        assertThat(jdbc.queryForObject("SELECT consumed_at FROM mailbox_hme_address WHERE address = ?",
+                LocalDateTime.class, sentAlias)).isNull();
+
+        int availableBefore = hme.countAvailable(1);
+        var spoof = message(newAlias, "相似域名的邮件", "测试内容", false);
+        spoof.setFrom(new InternetAddress("verify@sheerid.com.example.test", "SheerID Verification"));
+        appendFolder(mailbox, "INBOX", false, spoof);
+        until(() -> total(newAlias) == 1);
+        assertThat(hme.countAvailable(1)).isEqualTo(availableBefore);
+        var incoming = message(newAlias, "新的 SheerID 来信", "测试内容", false);
+        incoming.setFrom(new InternetAddress("verify@sheerid.com"));
+        appendFolder(mailbox, "INBOX", false, incoming);
+        until(() -> hme.countAvailable(1) == availableBefore - 1);
+        assertThat(require("GET", pool + "?filter=consumed", null, 200).path("addresses").valueStream()
+                .filter(item -> newAlias.equals(item.path("address").asString())).findFirst()).hasValueSatisfying(item -> {
+                    assertThat(item.path("consumptionSource").asString()).isEqualTo("sheerid");
+                    assertThat(item.path("claimedAt").isNull()).isTrue();
+                });
+
+        var selected = Map.of("addresses", List.of(manualAlias, sentAlias, historyAlias, manualAlias.toUpperCase(java.util.Locale.ROOT)));
+        assertThat(require("POST", pool + "/pool/mark-used", selected, 200).path("marked").asInt()).isEqualTo(2);
+        assertThat(require("POST", pool + "/pool/mark-used", selected, 200).path("marked").asInt()).isZero();
+        assertThat(require("POST", pool + "/pool/admit", Map.of("addresses", List.of(sentAlias)), 200).path("added").asInt()).isZero();
+        assertThat(hme.countAvailable(1)).isEqualTo(availableBefore - 2);
+        assertThat(jdbc.queryForList("SELECT consumption_source FROM mailbox_hme_address WHERE address IN (?, ?) ORDER BY address",
+                String.class, manualAlias, sentAlias)).containsExactly("manual", "manual");
+        assertThat(total(historyAlias)).isOne();
+        System.out.println("PASS: existing and new SheerID mail, exact sender domain, delivery evidence, and idempotent manual marking.");
+
+        var available = new java.util.ArrayList<String>();
+        for (int index = 0; index < 16; index++) {
+            String address = "export-ready-" + index + "@private.icloud.com";
+            registerFixtureAlias(id, address, true);
+            available.add(address);
+        }
+        String export = pool + "/pool/export";
+        int availableCount = hme.countAvailable(1);
+        var all = call("GET", export, null);
+        assertThat(all.statusCode()).isEqualTo(200);
+        assertThat(all.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(all.headers().firstValue("Content-Disposition")).hasValueSatisfying(value ->
+                assertThat(value).startsWith("attachment").contains("icloud-available-addresses.txt"));
+        assertThat(all.body().lines().toList()).hasSize(availableCount)
+                .containsAll(available).doesNotContain(newAlias, historyAlias, manualAlias, sentAlias);
+        var exportSelection = Map.of("addresses", List.of(available.get(0), manualAlias, available.get(15), available.get(0)));
+        var selectedExport = call("POST", export, exportSelection);
+        assertThat(selectedExport.statusCode()).isEqualTo(200);
+        assertThat(selectedExport.body().lines().toList()).containsExactlyInAnyOrder(available.get(0), available.get(15));
+        assertThat(call("POST", export, Map.of("addresses", List.of())).statusCode()).isEqualTo(400);
+        assertThat(hme.countAvailable(1)).isEqualTo(availableCount);
+        System.out.println("PASS: full and selected TXT exports, server-side eligibility checks, and unchanged claim availability.");
     }
 
     private void verifyAliasBatchProgress() {

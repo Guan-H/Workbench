@@ -30,13 +30,16 @@ const purpose = ref('')
 const claimRequestId = ref<string>()
 const inbox = ref<HiddenMailAddress>()
 const selectedForPool = ref(new Set<string>())
-const poolConfirmation = ref<string[]>()
+const selectingUsed = ref(false)
+const poolConfirmation = ref<{ action: 'admit' | 'mark-used'; addresses: string[] }>()
 const pages = computed(() => Math.max(1, Math.ceil((status.value?.total ?? 0) / 15)))
 const accountOptions = computed(() => props.accounts.map(account => ({ label: account.email, value: account.id })))
 const mailboxIds = computed(() => new Set(props.accounts.map(account => account.id)))
-const reviewableOnPage = computed(() => status.value?.addresses.filter(canAdmit).map(item => item.address) ?? [])
-const reviewPageSelected = computed(() => reviewableOnPage.value.length > 0
-  && reviewableOnPage.value.every(address => selectedForPool.value.has(address)))
+const selectingAvailable = computed(() => !selectingUsed.value && poolFilter.value === 'available')
+const selectingPool = computed(() => selectingUsed.value || selectingAvailable.value || poolFilter.value === 'review')
+const selectableOnPage = computed(() => status.value?.addresses.filter(canSelect).map(item => item.address) ?? [])
+const poolPageSelected = computed(() => selectableOnPage.value.length > 0
+  && selectableOnPage.value.every(address => selectedForPool.value.has(address)))
 const connectedEmail = computed(() => props.accounts.find(account => account.id === status.value?.mailboxId)?.email)
 const batchQuantity = computed(() => {
   const quantity = count.value
@@ -45,7 +48,6 @@ const batchQuantity = computed(() => {
 const pending = computed(() => ['queued', 'waiting', 'auth_required'].includes(status.value?.latestJob?.state ?? ''))
 const showConnection = computed(() => status.value?.available && (!connectedEmail.value || status.value.needsAuth || editing.value))
 const job = computed(() => status.value?.latestJob)
-const waitingForMail = computed(() => view.value === 'pool' && status.value?.addresses.some(item => item.poolState === 'claimed'))
 const stateNames = {
   queued: '处理中',
   waiting: '等待重试',
@@ -122,11 +124,19 @@ function generate() {
 function changePoolFilter(event: Event) {
   poolFilter.value = (event.target as HTMLSelectElement).value as HiddenMailPoolFilter
   selectedForPool.value = new Set()
+  if (poolFilter.value === 'consumed') selectingUsed.value = false
   void refresh(1)
 }
 
-function canAdmit(item: HiddenMailAddress) {
-  return item.poolState === 'review' && mailboxIds.value.has(item.mailboxId)
+function canSelect(item: HiddenMailAddress) {
+  if (selectingUsed.value) return item.poolState !== 'consumed'
+  if (selectingAvailable.value) return item.poolState === 'available' && mailboxIds.value.has(item.mailboxId)
+  return poolFilter.value === 'review' && item.poolState === 'review' && mailboxIds.value.has(item.mailboxId)
+}
+
+function toggleUsedSelection() {
+  selectingUsed.value = !selectingUsed.value
+  selectedForPool.value = new Set()
 }
 
 function updatePoolSelection(addresses: string[], selected: boolean) {
@@ -136,10 +146,41 @@ function updatePoolSelection(addresses: string[], selected: boolean) {
     else next.delete(address)
   }
   if (next.size > 1000) {
-    error.value = '一次最多纳入 1000 个旧地址。'
+    error.value = '一次最多选择 1000 个地址。'
     return
   }
   selectedForPool.value = next
+}
+
+async function exportAddresses(all: boolean) {
+  const selected = all ? undefined : [...selectedForPool.value]
+  if (saving.value || selected?.length === 0) return
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const response = await mailboxApi.exportHiddenAvailable(selected)
+    const text = await response.text()
+    if (!active) return
+    if (!text) {
+      notice.value = '没有可导出的地址。'
+      await refresh()
+      return
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'icloud-available-addresses.txt'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    const exported = text.trimEnd().split('\n').length
+    notice.value = `已导出 ${exported} 个可使用地址`
+    if (selected && exported < selected.length) await refresh()
+  } catch (cause) {
+    if (active) error.value = mailboxError(cause)
+  } finally {
+    saving.value = false
+  }
 }
 
 function claimAddress() {
@@ -158,14 +199,20 @@ function claimAddress() {
   })
 }
 
-function confirmPoolAdmission(accepted: boolean) {
-  const addresses = poolConfirmation.value
+function confirmPoolAction(accepted: boolean) {
+  const confirmation = poolConfirmation.value
   poolConfirmation.value = undefined
-  if (!accepted || !addresses?.length || saving.value) return
+  if (!accepted || !confirmation?.addresses.length || saving.value) return
   void submit(async () => {
-    const result = await mailboxApi.admitHiddenAddresses(addresses)
+    if (confirmation.action === 'mark-used') {
+      const result = await mailboxApi.markHiddenAddressesUsed(confirmation.addresses)
+      selectingUsed.value = false
+      notice.value = result.marked ? `已标记 ${result.marked} 个地址为已使用` : '所选地址已处理。'
+    } else {
+      const result = await mailboxApi.admitHiddenAddresses(confirmation.addresses)
+      notice.value = result.added ? `已纳入 ${result.added} 个可使用地址` : '所选地址无需再次纳入。'
+    }
     selectedForPool.value = new Set()
-    notice.value = result.added ? `已纳入 ${result.added} 个可使用地址` : '所选地址无需再次纳入。'
   })
 }
 
@@ -200,7 +247,7 @@ watch([page, poolFilter], () => {
 onMounted(() => {
   void refresh()
   interval = setInterval(() => {
-    if ((pending.value || waitingForMail.value) && !request && !saving.value) void refresh()
+    if ((pending.value || view.value === 'pool') && !request && !saving.value) void refresh()
   }, 2500)
 })
 onBeforeUnmount(() => {
@@ -259,27 +306,40 @@ onBeforeUnmount(() => {
                 <option value="consumed">已使用</option>
               </select>
             </div>
-            <div v-if="poolFilter === 'review'" class="hme-review-actions">
-              <span role="status">已选 {{ selectedForPool.size }} 个</span>
-              <AButton size="small" :disabled="saving || !reviewableOnPage.length"
-                @click="updatePoolSelection(reviewableOnPage, !reviewPageSelected)">{{ reviewPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
-              <AButton size="small" :disabled="saving || !selectedForPool.size" @click="poolConfirmation = [...selectedForPool]">纳入地址池</AButton>
+            <div v-if="poolFilter !== 'consumed'" class="hme-review-actions">
+              <span v-if="selectingPool" role="status">已选 {{ selectedForPool.size }} 个</span>
+              <AButton v-if="selectingPool" size="small" :disabled="saving || !selectableOnPage.length"
+                @click="updatePoolSelection(selectableOnPage, !poolPageSelected)">{{ poolPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
+              <AButton v-if="selectingUsed" size="small" type="primary" :disabled="saving || !selectedForPool.size"
+                @click="poolConfirmation = { action: 'mark-used', addresses: [...selectedForPool] }">标记为已使用</AButton>
+              <AButton v-else-if="poolFilter === 'review'" size="small" :disabled="saving || !selectedForPool.size"
+                @click="poolConfirmation = { action: 'admit', addresses: [...selectedForPool] }">纳入地址池</AButton>
+              <AButton v-if="selectingAvailable" size="small" :disabled="saving || !selectedForPool.size"
+                @click="exportAddresses(false)">导出所选</AButton>
+              <AButton v-if="!selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
+                :disabled="saving || !status.availableCount" @click="exportAddresses(true)">导出全部可使用</AButton>
+              <AButton size="small" :disabled="saving || (!selectingUsed && !status.total)" @click="toggleUsedSelection">
+                {{ selectingUsed ? '结束多选' : '批量标记已使用' }}
+              </AButton>
             </div>
           </div>
           <ul v-if="status.total" ref="addressList" class="mail-card hme-addresses" aria-label="地址记录列表" tabindex="0">
             <li v-for="item in status.addresses" :key="item.address">
               <div class="hme-address-description">
-                <input v-if="poolFilter === 'review' && canAdmit(item)" type="checkbox" :checked="selectedForPool.has(item.address)"
+                <input v-if="canSelect(item)" type="checkbox" :checked="selectedForPool.has(item.address)"
                   :disabled="saving" :aria-label="`选择 ${item.address}`"
                   @change="updatePoolSelection([item.address], ($event.target as HTMLInputElement).checked)" />
                 <strong>{{ item.address }}</strong>
                 <ATag :color="poolStates[item.poolState].color">{{ poolStates[item.poolState].label }}</ATag>
                 <small v-if="item.claimedAt" class="hme-claim-meta">{{ new Date(item.claimedAt).toLocaleString('zh-CN') }}<template v-if="item.claimNote"> · {{ item.claimNote }}</template></small>
                 <small v-else-if="!mailboxIds.has(item.mailboxId)" class="hme-claim-meta">转发邮箱未接入</small>
-                <small v-if="item.consumedAt" class="hme-claim-meta">收信于 {{ new Date(item.consumedAt).toLocaleString('zh-CN') }}</small>
+                <small v-if="item.consumedAt" class="hme-claim-meta">
+                  {{ item.consumptionSource === 'manual' ? '手动标记于' : item.consumptionSource === 'sheerid' ? 'SheerID 来信于' : '收信于' }}
+                  {{ new Date(item.consumedAt).toLocaleString('zh-CN') }}
+                </small>
               </div>
               <div class="hme-view-actions">
-                <AButton v-if="item.claimedAt" size="small" @click="copy(item.address)">复制</AButton>
+                <AButton v-if="item.claimedAt || item.poolState === 'consumed'" size="small" @click="copy(item.address)">复制</AButton>
                 <AButton v-if="mailboxIds.has(item.mailboxId)" size="small" @click="openInbox(item)">查看来信</AButton>
               </div>
             </li>
@@ -339,9 +399,12 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </AppDialog>
-  <ConfirmDialog v-if="poolConfirmation" title="纳入地址池" confirm-label="确认纳入"
-    :message="`请确认这 ${poolConfirmation.length} 个旧地址从未使用过。纳入后，随机领取可以分配这些地址。`"
-    @answer="confirmPoolAdmission" />
+  <ConfirmDialog v-if="poolConfirmation?.action === 'admit'" title="纳入地址池" confirm-label="确认纳入"
+    :message="`请确认这 ${poolConfirmation.addresses.length} 个旧地址从未使用过。纳入后，随机领取可以分配这些地址。`"
+    @answer="confirmPoolAction" />
+  <ConfirmDialog v-else-if="poolConfirmation" title="标记为已使用" confirm-label="确认标记"
+    :message="`将 ${poolConfirmation.addresses.length} 个地址标记为已使用。它们会退出随机领取范围，仍可继续收信。`"
+    @answer="confirmPoolAction" />
 </template>
 
 <style scoped src="./mailbox-account-dialog.css"></style>

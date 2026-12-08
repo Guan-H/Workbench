@@ -1,12 +1,12 @@
 package com.privatespace.modules.mailbox.service.impl;
 
 import com.privatespace.common.exception.ApiException;
-import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddToPoolRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Job;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.PoolAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Status;
 import com.privatespace.modules.mailbox.entity.MailboxHmeConnection;
 import com.privatespace.modules.mailbox.entity.MailboxHmeJob;
@@ -108,10 +108,23 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public int addToPool(int owner, AddToPoolRequest request) {
-        List<String> addresses = request.addresses().stream().map(address -> address.strip().toLowerCase(Locale.ROOT))
+    public int addToPool(int owner, PoolAddressesRequest request) {
+        return mapper.addToPool(owner, normalizeAddresses(request.addresses()));
+    }
+
+    @Override
+    public int markUsed(int owner, PoolAddressesRequest request) {
+        return mapper.markUsed(owner, normalizeAddresses(request.addresses()));
+    }
+
+    @Override
+    public List<String> exportAvailable(int owner, List<String> selectedAddresses) {
+        return mapper.availableAddresses(owner, selectedAddresses == null ? null : normalizeAddresses(selectedAddresses));
+    }
+
+    private static List<String> normalizeAddresses(List<String> addresses) {
+        return addresses.stream().map(address -> address.strip().toLowerCase(Locale.ROOT))
                 .distinct().sorted().toList();
-        return mapper.addToPool(owner, addresses);
     }
 
     @Override

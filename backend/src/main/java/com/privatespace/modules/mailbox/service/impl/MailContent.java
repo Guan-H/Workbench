@@ -6,6 +6,7 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.Multipart;
 import jakarta.mail.Part;
 import jakarta.mail.Session;
+import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import org.jsoup.Jsoup;
@@ -16,6 +17,7 @@ import org.jsoup.select.NodeTraversor;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -28,8 +30,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Extracts plain text, verification codes, and approved link data for storage. */
-final class MailContent {
+public final class MailContent {
     private static final String VERIFICATION_HOST = "services.sheerid.com";
+    private static final String SHEERID_DOMAIN = "sheerid.com";
     private static final String[] DELIVERY_HEADERS = {"Delivered-To", "X-Original-To", "X-Envelope-To", "Envelope-To"};
     private static final Pattern URL = Pattern.compile("(?i)(?:(?:[a-z][a-z0-9+.-]*:)?//|www\\.|\\b(?:mailto|tel|sms|urn):)[^\\s<>\\\"'，。！？；、）】]+");
     private static final Pattern CODE = Pattern.compile("(?<![0-9])([0-9]{6})(?![0-9])");
@@ -43,6 +46,34 @@ final class MailContent {
     private final List<String> plain = new ArrayList<>();
     private final List<String> htmlText = new ArrayList<>();
     private final Set<String> links = new LinkedHashSet<>();
+
+    private MailContent() {}
+
+    /** Matches the mailbox in the From header without depending on its display name. */
+    public static boolean isSheerIdSender(String sender) {
+        try {
+            InternetAddress[] from = InternetAddress.parseHeader(sender, true);
+            if (from.length != 1 || from[0].isGroup()) return false;
+            String address = from[0].getAddress();
+            int separator = address.lastIndexOf('@');
+            if (separator <= 0) return false;
+            String domain = address.substring(separator + 1).toLowerCase(Locale.ROOT);
+            return SHEERID_DOMAIN.equals(domain) || domain.endsWith("." + SHEERID_DOMAIN);
+        } catch (AddressException ignored) {
+            return false;
+        }
+    }
+
+    /** Rechecks stored delivery headers for historical mail outside the inbox and spam folders. */
+    public static boolean wasDeliveredTo(InputStream raw, String recipient) {
+        if (raw == null) return false;
+        try {
+            return deliveryRecipients(new MimeMessage((Session) null, raw)).contains(recipient);
+        } catch (MessagingException ignored) {
+            // Unreadable historical source cannot establish delivery to an alias.
+            return false;
+        }
+    }
 
     static Decoded decode(Session session, byte[] raw, Message envelope, String loginAddress, boolean oversized)
             throws MessagingException, IOException {

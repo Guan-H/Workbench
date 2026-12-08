@@ -430,8 +430,11 @@ final class MailboxPoller {
         // Sent and draft copies can share the same To header. Other folders need explicit delivery evidence.
         List<String> delivered = source == MailFolder.OTHER
                 ? generated.stream().filter(content.deliveryRecipients()::contains).toList() : generated;
-        if (incoming.hasImapArrivalTime() && !delivered.isEmpty()) {
-            hme.consumeMatching(account.ownerId(), account.id(), delivered, receivedAt);
+        if (!delivered.isEmpty()) {
+            boolean sheerId = MailContent.isSheerIdSender(content.sender());
+            if (sheerId || incoming.hasImapArrivalTime()) {
+                hme.consumeMatching(account.ownerId(), account.id(), delivered, receivedAt, sheerId);
+            }
         }
     }
 

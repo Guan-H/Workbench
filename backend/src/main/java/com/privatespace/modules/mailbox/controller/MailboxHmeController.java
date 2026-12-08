@@ -1,17 +1,23 @@
 package com.privatespace.modules.mailbox.controller;
 
 import com.privatespace.modules.auth.service.AuthService;
-import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddToPoolRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddedToPool;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.MarkedUsed;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.PoolAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Status;
 import com.privatespace.modules.mailbox.service.MailboxHmeService;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -21,7 +27,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
 import java.security.Principal;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/mailbox/hide-my-email")
@@ -48,8 +56,23 @@ public class MailboxHmeController {
     }
 
     @PostMapping("/pool/admit")
-    public AddedToPool addToPool(Principal principal, @Valid @RequestBody AddToPoolRequest request) {
+    public AddedToPool addToPool(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
         return new AddedToPool(hme.addToPool(owner(principal), request));
+    }
+
+    @PostMapping("/pool/mark-used")
+    public MarkedUsed markUsed(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
+        return new MarkedUsed(hme.markUsed(owner(principal), request));
+    }
+
+    @GetMapping("/pool/export")
+    public ResponseEntity<String> exportAll(Principal principal) {
+        return addressFile(hme.exportAvailable(owner(principal), null));
+    }
+
+    @PostMapping("/pool/export")
+    public ResponseEntity<String> exportSelected(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
+        return addressFile(hme.exportAvailable(owner(principal), request.addresses()));
     }
 
     @PutMapping("/connection")
@@ -68,6 +91,14 @@ public class MailboxHmeController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public void retry(Principal principal) {
         hme.retry(owner(principal));
+    }
+
+    private static ResponseEntity<String> addressFile(List<String> addresses) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .contentType(new MediaType("text", "plain", StandardCharsets.UTF_8))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename("icloud-available-addresses.txt").build().toString())
+                .body(addresses.isEmpty() ? "" : String.join("\n", addresses) + "\n");
     }
 
     private int owner(Principal principal) {

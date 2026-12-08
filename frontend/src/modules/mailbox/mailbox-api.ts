@@ -74,6 +74,7 @@ export interface HiddenMailAddress {
   claimedAt: string | null
   claimNote: string | null
   consumedAt: string | null
+  consumptionSource: 'sheerid' | 'manual' | null
 }
 
 export type HiddenMailPoolFilter = 'all' | 'review' | 'available' | 'awaiting' | 'consumed'
@@ -127,6 +128,10 @@ export const mailboxApi = {
     api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note }) }),
   admitHiddenAddresses: (addresses: string[]) =>
     api<{ added: number }>('/mailbox/hide-my-email/pool/admit', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  markHiddenAddressesUsed: (addresses: string[]) =>
+    api<{ marked: number }>('/mailbox/hide-my-email/pool/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  exportHiddenAvailable: (addresses?: string[]) => apiResponse('/mailbox/hide-my-email/pool/export',
+    addresses === undefined ? {} : { method: 'POST', body: JSON.stringify({ addresses }) }),
   connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string }) =>
     apiResponse('/mailbox/hide-my-email/connection', { method: 'PUT', body: JSON.stringify(body) }),
   generateHidden: (body: { label: string; count: number }) =>

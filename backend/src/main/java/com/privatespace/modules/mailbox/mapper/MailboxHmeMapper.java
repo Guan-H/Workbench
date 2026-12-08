@@ -23,20 +23,21 @@ public interface MailboxHmeMapper {
                      WHEN a.claimed_at IS NOT NULL THEN 'claimed'
                      WHEN NOT a.pool_ready THEN 'review'
                      ELSE 'available' END AS pool_state,
-                a.claimed_at, a.claim_note, a.consumed_at
+                a.claimed_at, a.claim_note, a.consumed_at, a.consumption_source
             FROM mailbox_hme_address a
             """;
     String HAS_MAILBOX = """
             EXISTS (SELECT 1 FROM mailbox_account m WHERE m.owner_id = a.owner_id AND m.id = a.mailbox_id)
             """;
+    String AVAILABLE = "a.pool_ready = TRUE AND a.claimed_at IS NULL AND a.consumed_at IS NULL AND " + HAS_MAILBOX;
     String POOL_FILTER = """
-            <if test="filter == 'review'">AND a.pool_ready = FALSE</if>
+            <if test="filter == 'review'">AND a.pool_ready = FALSE AND a.consumed_at IS NULL</if>
             <if test="filter == 'claimed'">AND a.claimed_at IS NOT NULL</if>
             <if test="filter == 'awaiting'">AND a.claimed_at IS NOT NULL AND a.consumed_at IS NULL</if>
             <if test="filter == 'consumed'">AND a.consumed_at IS NOT NULL</if>
-            <if test="filter == 'available'">AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND
-            """ + HAS_MAILBOX + "</if>";
-    String CAN_CLAIM = "a.owner_id = #{owner} AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND " + HAS_MAILBOX;
+            <if test="filter == 'available'">AND
+            """ + AVAILABLE + "</if>";
+    String CAN_CLAIM = "a.owner_id = #{owner} AND " + AVAILABLE;
 
     @Select(CONNECTION)
     MailboxHmeConnection connection(int owner);
@@ -151,6 +152,16 @@ public interface MailboxHmeMapper {
     @Select("SELECT COUNT(*) FROM mailbox_hme_address a WHERE " + CAN_CLAIM)
     int countAvailable(int owner);
 
+    @Select("<script>SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + """
+            <if test="addresses != null">
+              AND a.address IN
+              <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
+            </if>
+            ORDER BY a.created_at DESC, a.address
+            </script>
+            """)
+    List<String> availableAddresses(int owner, List<String> addresses);
+
     @Select("SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + " ORDER BY RAND() LIMIT 1")
     String randomAvailable(int owner);
 
@@ -166,19 +177,30 @@ public interface MailboxHmeMapper {
 
     @Update("""
             <script>
-            UPDATE mailbox_hme_address SET consumed_at = #{receivedAt}
+            UPDATE mailbox_hme_address SET consumed_at = #{receivedAt},
+                consumption_source = CASE WHEN #{sheerId} THEN 'sheerid' ELSE NULL END
             WHERE owner_id = #{owner} AND mailbox_id = #{mailboxId} AND consumed_at IS NULL
-              AND claimed_at &lt; #{receivedAt}
+              AND (#{sheerId} OR claimed_at &lt; #{receivedAt})
               AND address IN
               <foreach collection="recipients" item="recipient" open="(" separator="," close=")">#{recipient}</foreach>
             </script>
             """)
-    void consumeMatching(int owner, String mailboxId, List<String> recipients, LocalDateTime receivedAt);
+    void consumeMatching(int owner, String mailboxId, List<String> recipients, LocalDateTime receivedAt, boolean sheerId);
+
+    @Update("""
+            <script>
+            UPDATE mailbox_hme_address
+            SET consumed_at = UTC_TIMESTAMP(6), consumption_source = 'manual'
+            WHERE owner_id = #{owner} AND consumed_at IS NULL AND address IN
+              <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
+            </script>
+            """)
+    int markUsed(int owner, List<String> addresses);
 
     @Update("""
             <script>
             UPDATE mailbox_hme_address a SET pool_ready = TRUE
-            WHERE a.owner_id = #{owner} AND a.pool_ready = FALSE AND a.claimed_at IS NULL
+            WHERE a.owner_id = #{owner} AND a.pool_ready = FALSE AND a.claimed_at IS NULL AND a.consumed_at IS NULL
               AND a.address IN
               <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
               AND

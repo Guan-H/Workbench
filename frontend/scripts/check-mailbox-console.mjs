@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createReadStream } from 'node:fs'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -641,6 +641,21 @@ try {
   }
   await page.setViewportSize(desktopViewport)
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-alias-pool-desktop.png', screenshots)) })
+  const [allAliases] = await Promise.all([
+    page.waitForEvent('download'),
+    pool.getByRole('button', { name: '导出全部可使用', exact: true }).click(),
+  ])
+  assert.equal(allAliases.suggestedFilename(), 'icloud-available-addresses.txt')
+  assert.equal(await readFile(await allAliases.path(), 'utf8'), 'pool-browser-new@private.icloud.com\n')
+  const poolFilter = pool.getByRole('combobox', { name: '地址记录' })
+  await poolFilter.selectOption('available')
+  await pool.getByRole('checkbox', { name: '选择 pool-browser-new@private.icloud.com', exact: true }).check()
+  const [selectedAliases] = await Promise.all([
+    page.waitForEvent('download'),
+    pool.getByRole('button', { name: '导出所选', exact: true }).click(),
+  ])
+  assert.equal(await readFile(await selectedAliases.path(), 'utf8'), 'pool-browser-new@private.icloud.com\n')
+  await poolFilter.selectOption('all')
   await pool.getByRole('textbox', { name: '用途备注' }).fill('浏览器测试领取')
   await pool.getByRole('button', { name: '随机领取' }).click()
   const aliasInbox = hidden.getByRole('region', { name: '匿名地址来信' })
@@ -705,6 +720,25 @@ try {
   await claimedRow.getByRole('button', { name: '查看来信', exact: true }).click()
   await aliasInbox.getByText('这个地址还没有来信。', { exact: true }).waitFor()
   await aliasInbox.getByRole('button', { name: '返回地址池' }).click()
+  await pool.getByRole('combobox', { name: '地址记录' }).selectOption('all')
+  await pool.getByRole('button', { name: '批量标记已使用', exact: true }).click()
+  await pool.getByRole('checkbox', { name: '选择 pool-browser-old@private.icloud.com', exact: true }).check()
+  await pool.getByRole('checkbox', { name: '选择 pool-history-16@private.icloud.com', exact: true }).check()
+  await pool.getByText('已选 2 个', { exact: true }).waitFor()
+  const markUsed = pool.getByRole('button', { name: '标记为已使用', exact: true })
+  const markDialog = page.getByRole('dialog', { name: '标记为已使用', exact: true })
+  await markUsed.click()
+  await markDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await pool.getByText('可使用 1 个', { exact: true }).waitFor()
+  await markUsed.click()
+  await markDialog.getByRole('button', { name: '确认标记', exact: true }).click()
+  await hidden.getByText('已标记 2 个地址为已使用', { exact: true }).waitFor()
+  await pool.getByText('可使用 0 个', { exact: true }).waitFor()
+  await pool.getByRole('combobox', { name: '地址记录' }).selectOption('consumed')
+  const manuallyMarked = pool.getByRole('listitem').filter({ hasText: 'pool-browser-old@private.icloud.com' })
+  await manuallyMarked.getByText(/^手动标记于/).waitFor()
+  await manuallyMarked.getByRole('button', { name: '复制', exact: true }).click()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'pool-browser-old@private.icloud.com')
   await hidden.getByRole('button', { name: '生成地址', exact: true }).click()
   await hidden.getByRole('textbox', { name: '标签', exact: true }).fill('批量生成验收')
   await hidden.getByRole('spinbutton', { name: '数量', exact: true }).fill('50')

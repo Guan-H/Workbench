@@ -1879,6 +1879,10 @@ V50 在匿名地址记录中保存 `consumed_at`。`claimed` 筛选仍包含全�
 
 V51 的 `POST /api/v1/mailbox/hide-my-email/jobs` 接受 `count` 为 1 至 50。同一工作台账号保留一批进行中的任务。限流后保存 `rate_limit_delay_seconds` 和 `next_attempt_at`，后台重启后按记录继续。Apple 给出等待时长时至少遵守该时长，首次本地等待至少 30 秒。缺少时长时首次等待 30 分钟。连续限流时逐次增加本地等待，上限为 4 小时，Apple 要求更长时采用该时长。成功保存一个地址后清除限流等待记录，同时增加批次完成数量并将地址纳入池。
 
+V52 为 `mailbox_hme_address` 增加 `consumption_source`，响应通过 `consumptionSource` 表示 `sheerid`、`manual` 或 `null`。V53 在升级时按拥有者、绑定邮箱及精确收件地址匹配已保存的邮件，解析 `From` 发件地址的 `sheerid.com` 域名或其子域。收件箱和垃圾邮件使用收件地址索引，其他文件夹从原文重读投递标头。V53 使用最早匹配邮件的时间，保留已有使用记录。日常监听和补收在入库事务中应用同一匹配规则。`POST /api/v1/mailbox/hide-my-email/pool/mark-used` 接收 `{ addresses: string[] }`，最多 1000 个地址，按登录用户一次更新，响应 `{ marked: number }`。重复提交保留原来源和时间，随机领取和纳入地址池的条件更新均排除已使用地址。
+
+`GET /api/v1/mailbox/hide-my-email/pool/export` 导出全部可领取地址，`POST` 同一路径接收 `{ addresses: string[] }` 导出所选范围，上限 1000 个。两种方式均按登录用户和随机领取资格读取最新状态，返回禁止缓存的 UTF-8 TXT 附件。
+
 地址池增加 `available` 和 `awaiting` 筛选。「已使用」对应已有 `consumed` 筛选。弹窗沿用邮件历史接口，按绑定账号和匿名地址筛选。`POST /api/v1/mailbox/refresh` 可通过 `accountId` 只调度该用户收取范围内的一个账号，省略时沿用全局手动刷新。`GET /api/v1/mailbox/messages/{id}?includeSource=false` 返回正文文本和已识别的验证链接，省略参数时仍返回完整详情和原文。
 
 `compose.icloud-hme.yml` 可选启用独立 Python 生成器。后端与生成器通过带共享令牌的 Compose 内部网络通信，生成器不公开端口、未挂载邮箱凭据与数据库。只适配校验会话、生成、保存和按地址查询的请求。请求主机由固定 Apple 区域域名和校验后的数字分区组成，TLS 校验证书与主机名且禁止重定向。Apple 原始响应、Cookie 和共享令牌不进入应用响应或日志。该适配基于 MIT 许可的上游源码，使用 Python 标准库。 [上游固定版本](https://github.com/rtunazzz/hidemyemail-generator/tree/1f3a273694059a8c19e8ca2d3eba96fd35f05a71)
