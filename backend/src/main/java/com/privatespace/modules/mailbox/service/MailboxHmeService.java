@@ -19,7 +19,7 @@ public interface MailboxHmeService {
 
     Status status(int owner, int page, String filter);
 
-    AppleAddressPage appleAddresses(int owner, int page, String filter);
+    AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly);
 
     void syncAppleAddresses(int owner);
 

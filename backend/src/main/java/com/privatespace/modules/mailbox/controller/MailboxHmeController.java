@@ -55,9 +55,11 @@ public class MailboxHmeController {
 
     @GetMapping("/apple-addresses")
     public AppleAddressPage appleAddresses(Principal principal, @RequestParam(defaultValue = "1") int page,
-                                            @RequestParam(defaultValue = "all") String filter, HttpServletResponse response) {
+                                            @RequestParam(defaultValue = "all") String filter,
+                                            @RequestParam(defaultValue = "false") boolean poolUsedOnly,
+                                            HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return hme.appleAddresses(owner(principal), page, filter);
+        return hme.appleAddresses(owner(principal), page, filter, poolUsedOnly);
     }
 
     @PostMapping("/apple-addresses/sync")

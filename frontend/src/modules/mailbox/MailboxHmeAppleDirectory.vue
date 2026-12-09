@@ -15,14 +15,15 @@ const emit = defineEmits<{ changed: []; authorize: [] }>()
 
 type BatchSelection = { action: AppleAddressAction; addresses: AppleAddress[] }
 type BatchResult = { address: string; state: 'success' | 'failed' | 'skipped'; text: string }
+type DirectoryFilter = { state: AppleAddressFilter; poolUsedOnly: boolean }
 
 const stateLabels: Record<AppleAddressState, string> = {
   active: '启用中', inactive: '已停用', deleted: '已删除', unknown: '待核实',
 }
 const actionLabels: Record<AppleAddressAction, string> = { deactivate: '停用', delete: '永久删除' }
 const requestPage = ref<AppleAddressPage>()
-const filter = ref<AppleAddressFilter>('all')
-const filterInput = ref<AppleAddressFilter>('all')
+const filter = ref<DirectoryFilter>({ state: 'all', poolUsedOnly: false })
+const filterInput = ref({ ...filter.value })
 const selected = ref(new Map<string, AppleAddress>())
 const list = ref<HTMLElement>()
 const loading = ref(false)
@@ -54,16 +55,16 @@ async function load(target = page.value, nextFilter = filter.value) {
   controller = current
   loading.value = true
   try {
-    const response = await mailboxApi.appleAddresses(target, nextFilter, current.signal)
+    const response = await mailboxApi.appleAddresses(target, nextFilter.state, nextFilter.poolUsedOnly, current.signal)
     if (!active || current.signal.aborted) return
-    if (nextFilter !== filter.value) selected.value.clear()
+    if (nextFilter.state !== filter.value.state || nextFilter.poolUsedOnly !== filter.value.poolUsedOnly) selected.value.clear()
     filter.value = nextFilter
-    filterInput.value = nextFilter
+    filterInput.value = { ...nextFilter }
     requestPage.value = response
     if (list.value) list.value.scrollTop = 0
   } catch (cause) {
     if (!current.signal.aborted) {
-      filterInput.value = filter.value
+      filterInput.value = { ...filter.value }
       error.value = mailboxError(cause)
     }
   } finally {
@@ -74,10 +75,9 @@ async function load(target = page.value, nextFilter = filter.value) {
   }
 }
 
-function changeFilter(event: Event) {
-  filterInput.value = (event.target as HTMLSelectElement).value as AppleAddressFilter
+function changeFilters() {
   error.value = ''
-  void load(1, filterInput.value)
+  void load(1, { ...filterInput.value })
 }
 
 function changePage(next: number) {
@@ -172,12 +172,18 @@ onBeforeUnmount(() => {
 <template>
   <section class="apple-directory" aria-label="Apple 地址列表">
     <div class="apple-directory-toolbar">
-      <div class="apple-directory-filter">
-        <label for="apple-address-state">Apple 状态</label>
-        <select id="apple-address-state" :value="filterInput" :disabled="busy" @change="changeFilter">
-          <option value="all">全部状态</option>
-          <option v-for="(label, state) in stateLabels" :key="state" :value="state">{{ label }}</option>
-        </select>
+      <div class="apple-directory-filters">
+        <div class="apple-directory-filter">
+          <label for="apple-address-state">Apple 状态</label>
+          <select id="apple-address-state" v-model="filterInput.state" :disabled="busy" @change="changeFilters">
+            <option value="all">全部状态</option>
+            <option v-for="(label, state) in stateLabels" :key="state" :value="state">{{ label }}</option>
+          </select>
+        </div>
+        <label class="apple-directory-used-filter">
+          <input v-model="filterInput.poolUsedOnly" type="checkbox" :disabled="busy" @change="changeFilters" />
+          仅看工作台已使用
+        </label>
       </div>
       <AButton size="small" type="primary" class="mail-primary-button" :loading="syncing" :disabled="busy || !canManage" @click="sync">
         <template #icon><RefreshCw :size="14" aria-hidden="true" /></template>
@@ -240,7 +246,7 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <p v-else class="apple-directory-empty apple-directory-muted" role="status">
-        {{ loading || syncing ? '正在读取 Apple 地址…' : filter === 'all' ? '暂无地址记录。点击「同步 Apple 地址」读取 Apple 列表。' : '暂无符合此状态的地址。' }}
+        {{ loading || syncing ? '正在读取 Apple 地址…' : filter.state === 'all' && !filter.poolUsedOnly ? '暂无地址记录。点击「同步 Apple 地址」读取 Apple 列表。' : '暂无符合筛选条件的地址。' }}
       </p>
     </div>
     <footer class="apple-directory-footer">
@@ -263,7 +269,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .apple-directory { display: flex; flex: 1 1 0; flex-direction: column; min-inline-size: 0; min-block-size: 0; gap: 8px; }
-.apple-directory-toolbar, .apple-directory-actions, .apple-directory-filter, .apple-directory-select-all,
+.apple-directory-toolbar, .apple-directory-actions, .apple-directory-filters, .apple-directory-filter,
+.apple-directory-used-filter, .apple-directory-select-all,
 .apple-directory-meta, .apple-directory-heading, .apple-directory-progress, .apple-directory-footer {
   display: flex;
   align-items: center;
@@ -272,10 +279,11 @@ onBeforeUnmount(() => {
 }
 .apple-directory-toolbar, .apple-directory-footer { justify-content: space-between; }
 .apple-directory-footer { flex-shrink: 0; min-block-size: 32px; }
-.apple-directory-filter label { color: var(--mail-muted); font-size: 13px; font-weight: 600; }
+.apple-directory-filter label, .apple-directory-used-filter { color: var(--mail-muted); font-size: 13px; font-weight: 600; }
 .apple-directory-filter select { padding: 0 7px; min-block-size: 32px; border: 1px solid var(--mail-border); border-radius: 7px; background: var(--color-surface); color: var(--mail-ink); font: inherit; }
-.apple-directory-select-all { cursor: pointer; }
-.apple-directory-select-all input { margin: 0; }
+.apple-directory-used-filter { min-block-size: 32px; }
+.apple-directory-used-filter, .apple-directory-select-all { cursor: pointer; }
+.apple-directory-used-filter input, .apple-directory-select-all input { margin: 0; accent-color: var(--mail-blue); }
 .apple-directory-muted { margin: 0; color: var(--mail-muted); font-size: 13px; overflow-wrap: anywhere; }
 .apple-directory-list { flex: 1 1 0; min-block-size: 64px; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .apple-directory-list ul, .apple-directory-results ul, .apple-directory-confirm-list { margin: 0; list-style: none; padding: 0; }

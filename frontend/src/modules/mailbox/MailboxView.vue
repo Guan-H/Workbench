@@ -596,17 +596,18 @@ function playTone() {
     <AAlert v-if="status && !status.credentialStorageReady" type="warning" show-icon
       message="邮箱凭据加密尚未配置，请在工作台后端配置后添加账号。" />
 
-    <div v-if="status?.latestArrival" class="mail-arrival" aria-label="新邮件提醒">
+    <div class="mail-arrival" :class="{ 'has-arrival': status?.latestArrival }" aria-label="新邮件提醒">
       <Bell :size="18" aria-hidden="true" />
-      <span role="status">{{ newArrivals.size }} 个邮箱有新邮件</span>
-      <AButton type="primary" class="mail-primary-button" size="small" @click="openMail(status.latestArrival)">查看新邮件<ChevronRight :size="15" aria-hidden="true" /></AButton>
+      <span role="status">{{ status?.latestArrival ? `${newArrivals.size} 个邮箱有新邮件` : '暂无新邮件提醒' }}</span>
+      <AButton v-if="status?.latestArrival" type="primary" class="mail-primary-button" size="small"
+        @click="openMail(status.latestArrival)">查看新邮件<ChevronRight :size="15" aria-hidden="true" /></AButton>
     </div>
 
     <div class="mailbox-grid">
       <section class="mail-card mail-code" aria-labelledby="mail-latest-heading">
         <header class="mail-code-head">
-          <div><h2 id="mail-latest-heading">最新验证码</h2><p v-if="recipient && !latest && !selectedAccount">{{ recipient }}</p></div>
-          <span v-if="latest" class="mail-code-source" :class="{ 'is-spam': latest.sourceFolder === 'spam' }">
+          <h2 id="mail-latest-heading">最新验证码</h2>
+          <span v-if="latest" class="mail-code-source" :class="{ 'is-spam': latest.sourceFolder === 'spam' }" :title="latest.remoteFolder">
             {{ mailFolderLabel(latest.sourceFolder, latest.remoteFolder) }}
           </span>
         </header>
@@ -614,7 +615,7 @@ function playTone() {
           <div class="mail-code-main">
             <output class="mail-code-digits" aria-label="最新验证码"><span v-for="(digit, index) in latest.code" :key="index">{{ digit }}</span></output>
             <div class="mail-code-meta">
-              <strong>{{ latest.recipient }}</strong>
+              <strong :title="latest.recipient">{{ latest.recipient }}</strong>
               <time :datetime="latest.receivedAt">{{ formatTime(latest.receivedAt) }}</time>
             </div>
           </div>
@@ -625,7 +626,10 @@ function playTone() {
         </div>
         <div v-else class="mail-code-wait">
           <Mail :size="25" />
-          <p>{{ pending ? '正在读取验证码' : (selectedAccount || recipient) ? '当前筛选暂无验证码' : '暂无验证码' }}</p>
+          <div>
+            <p>{{ pending ? '正在读取验证码' : (selectedAccount || recipient) ? '当前筛选暂无验证码' : '暂无验证码' }}</p>
+            <p v-if="recipient && !selectedAccount" class="mail-code-wait-recipient" :title="recipient">{{ recipient }}</p>
+          </div>
         </div>
       </section>
 
@@ -868,6 +872,7 @@ function playTone() {
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 16px 22px 22px;
   color: var(--mail-ink);
   background: var(--mail-page-background);
@@ -926,14 +931,20 @@ function playTone() {
   gap: 10px;
   min-height: 45px;
   padding: 6px 10px 6px 13px;
-  border: 1px solid #b3d3fd;
+  border: 1px solid var(--mail-border);
   border-radius: 12px;
+  background: var(--color-surface);
+  color: var(--mail-muted);
+}
+.mail-arrival.has-arrival {
+  border-color: #b3d3fd;
   background: linear-gradient(105deg, #e1efff, #f1f5ff);
   color: var(--mail-blue-hover);
   font-weight: 650;
 }
 .mail-arrival > svg { flex-shrink: 0; }
-.mail-arrival .ant-btn { margin-inline-start: auto; min-height: 32px; }
+.mail-arrival > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-arrival .ant-btn { flex-shrink: 0; margin-inline-start: auto; min-height: 31px; }
 
 .mailbox-grid {
   display: grid;
@@ -955,23 +966,29 @@ function playTone() {
   background: var(--mail-code-background);
   color: var(--mail-code-ink);
 }
-.mail-code-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.mail-code-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-block-size: 26px; }
 .mail-code-head h2 { font-size: 17px; }
 .mail-code p { overflow-wrap: anywhere; }
 .mail-code-source {
-  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 52%;
   padding: 3px 9px;
   border-radius: 999px;
   color: var(--mail-blue-hover);
   background: #fff;
   font-size: 12px;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mail-code-source.is-spam { background: var(--mail-amber-tint); color: var(--mail-amber); }
+.mail-code-content, .mail-code-wait { min-block-size: 124px; }
 .mail-code-content { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px 22px; }
 .mail-code-main { flex: 1; min-width: 0; }
-.mail-code-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; }
-.mail-code-meta strong { overflow-wrap: anywhere; }
-.mail-code-meta time { color: var(--mail-muted); }
+.mail-code-meta { display: flex; align-items: baseline; gap: 12px; font-size: 13px; white-space: nowrap; }
+.mail-code-meta strong { overflow: hidden; text-overflow: ellipsis; }
+.mail-code-meta time { flex-shrink: 0; color: var(--mail-muted); }
 .mail-code-actions { display: flex; flex: 0 0 auto; flex-direction: column; gap: 4px; }
 .mail-code-copy.ant-btn {
   min-height: 44px;
@@ -980,18 +997,21 @@ function playTone() {
 }
 .mail-code-detail.ant-btn { min-height: 34px; color: var(--mail-blue-hover); }
 .mail-code-detail.ant-btn:hover { color: var(--mail-blue-hover); background: rgb(255 255 255 / 65%); }
-.mail-code-wait { display: flex; align-items: center; gap: 10px; min-height: 50px; color: var(--mail-blue-hover); }
+.mail-code-wait { display: flex; align-items: center; gap: 10px; color: var(--mail-blue-hover); }
+.mail-code-wait > svg { flex-shrink: 0; }
+.mail-code-wait > div { min-width: 0; }
 .mail-code-wait p { margin: 0; }
+.mail-code-wait-recipient { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .mail-recent { grid-area: recent; padding: 10px 13px; border-color: #d4eae1; background: linear-gradient(122deg, #ecf9f3, #fff 64%); }
-.mail-recent-head { display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: 10px; margin-block-end: 7px; }
+.mail-recent-head { display: flex; min-width: 0; justify-content: space-between; align-items: center; gap: 10px; min-block-size: 24px; margin-block-end: 7px; }
+.mail-recent-open, .mail-recent-empty { min-block-size: 86px; }
 .mail-recent-open {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 56px;
   padding: 7px 10px;
   border: 1px solid var(--mail-border);
   border-radius: 9px;
@@ -1004,13 +1024,15 @@ function playTone() {
 .mail-recent-open.has-new { border-color: #a5c8ed; background: var(--mail-blue-tint); }
 .mail-recent-open:is(:hover, :focus-visible) { border-color: var(--mail-blue); background: #f2f7ff; }
 .mail-recent-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 9px; color: var(--mail-green); background: var(--mail-green-tint); }
-.mail-recent-content { display: grid; gap: 2px; min-width: 0; }
+.mail-recent-content { display: grid; gap: 2px; min-width: 0; line-height: 1.4; }
+.mail-recent-content :deep(.mail-hidden-recipient) { flex-wrap: nowrap; }
+.mail-recent-content :deep(.mail-hidden-address) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-recent-subject, .mail-row-subject { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mail-recent-subject strong { font-size: 14px; }
 .mail-recent-subject strong, .mail-recent-sender, .mail-row-subject strong, .mail-row-sender { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-recent-sender, .mail-recent-open time, .mail-recent-open > svg { color: var(--mail-muted); font-size: 12px; }
 .mail-recent-open time { white-space: nowrap; }
-.mail-recent p.mail-recent-empty { margin: 0; padding: 5px 0; }
+.mail-recent p.mail-recent-empty { display: flex; align-items: center; margin: 0; }
 
 .mail-history, .mail-accounts { display: flex; flex-direction: column; }
 .mail-history { grid-area: history; }
@@ -1022,7 +1044,7 @@ function playTone() {
 .mail-folder-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin: 0 15px 8px; font-size: 12px; }
 .mail-folder-filter select { max-width: 100%; min-width: 0; }
 .mail-folder-filter .mail-folder-error { flex-basis: 100%; margin: 0; color: var(--color-danger); overflow-wrap: anywhere; }
-.mail-history-scroll, .mail-account-list { min-height: 0; overflow: auto; }
+.mail-history-scroll, .mail-account-list { min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 .mail-history-scroll { flex: 1 1 0; scroll-padding-block: 6px; }
 .mail-history-footer, .mail-accounts-footer { padding: 9px 14px; border-top: 1px solid var(--color-border); }
 .mail-history-actions, .mail-message-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
@@ -1158,7 +1180,7 @@ function playTone() {
     grid-template-rows: auto auto auto auto;
   }
   .mail-mobile-accounts.ant-btn { display: inline-flex; }
-  .mail-history-scroll { flex: 0 1 auto; max-height: 52dvh; }
+  .mail-history-scroll { flex: 0 0 auto; block-size: clamp(11rem, 36dvh, 22rem); }
   .mail-account-list { flex: 0 1 auto; max-height: 50dvh; }
 }
 
@@ -1168,9 +1190,11 @@ function playTone() {
   .mail-actions > .ant-btn { padding-inline: 6px; }
   .mail-sound { gap: 4px; margin-inline-end: 3px; }
   .mail-sound > span { display: none; }
+  .mail-code-content, .mail-code-wait { min-block-size: 160px; }
   .mail-code-content { flex-direction: column; align-items: stretch; gap: 11px; }
   .mail-code-actions { flex-direction: row; align-items: center; }
   .mail-code-copy.ant-btn { flex: 1; }
+  .mail-recent-open, .mail-recent-empty { min-block-size: 102px; }
   .mail-recent-open { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; row-gap: 0; }
   .mail-recent-icon { grid-row: span 2; }
   .mail-recent-open time { grid-column: 2; grid-row: 2; }

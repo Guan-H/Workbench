@@ -156,6 +156,12 @@ try {
   const codePanel = page.getByRole('region', { name: '最新验证码' })
   const recentPanel = page.getByRole('region', { name: '最新邮件' })
   const recentMail = recentPanel.getByRole('button')
+  const mailboxFlow = () => page.locator('.mailbox-view').evaluate(view => {
+    const origin = view.getBoundingClientRect().top - view.scrollTop
+    return Object.fromEntries(['.mail-code', '.mail-recent', '.mail-history', '.mail-history-footer', '.mail-accounts'].map(selector => {
+      return [selector, view.querySelector(selector).getBoundingClientRect().top - origin]
+    }))
+  })
   const [heroPosition, recentPosition, historyPosition, accountPosition] = await Promise.all([
     codePanel.boundingBox(), recentPanel.boundingBox(), history.boundingBox(), accounts.boundingBox(),
   ])
@@ -423,6 +429,7 @@ try {
   const lateCard = accounts.locator('.mail-account').filter({ has: page.getByRole('button', { name: lateEmail, exact: true }) })
   assert.equal(await accounts.locator('.mail-account-new').count(), 0)
   assert.equal(await history.getByText('匿名收件', { exact: true }).count(), 0)
+  const beforeArrival = await mailboxFlow()
   await writeFile(arrivalTrigger, '')
   await accountPagination.getByText('第 1 / 2 页').waitFor()
   await lateCard.getByText('New', { exact: true }).waitFor()
@@ -432,6 +439,7 @@ try {
   await recentMail.getByText('匿名收件', { exact: true }).waitFor()
   await recentMail.getByText(hiddenArrival, { exact: true }).waitFor()
   await history.getByText(hiddenArrival, { exact: true }).waitFor()
+  assert.deepEqual(await mailboxFlow(), beforeArrival, 'Receiving a new anonymous message keeps the main panels and pagination in place.')
   await page.reload()
   await page.getByRole('button', { name: '邮箱控制台', exact: true }).click()
   await lateCard.getByText('New', { exact: true }).waitFor()
@@ -452,6 +460,7 @@ try {
   }), 'The global arrival action stays visible above the scrolled mobile list.')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-recent-arrival-mobile.png', screenshots)) })
+  const beforeAcknowledgment = await mailboxFlow()
   await arrivalAction.click()
   const arrivalDetail = page.getByRole('dialog', { name: '邮件详情' })
   await arrivalDetail.getByRole('heading', { name: '实时到达的邮件' }).waitFor()
@@ -460,6 +469,7 @@ try {
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-hidden-recipient-mobile.png', screenshots)) })
   await page.getByRole('button', { name: '关闭邮件详情' }).click()
   await arrivalAction.waitFor({ state: 'hidden' })
+  assert.deepEqual(await mailboxFlow(), beforeAcknowledgment, 'Clearing the sticky notice keeps the mobile page positions stable.')
   await page.setViewportSize({ width: 1400, height: 860 })
   await accountSearch.fill('')
   await accounts.getByText('New', { exact: true }).waitFor({ state: 'hidden' })
@@ -775,6 +785,12 @@ try {
   await appleDirectory.getByText('directory-active@icloud.com', { exact: true }).waitFor()
   const appleFilter = appleDirectory.getByRole('combobox', { name: 'Apple 状态' })
   await appleFilter.selectOption('inactive')
+  await appleDirectory.getByRole('checkbox', { name: '选择 directory-inactive-unused@icloud.com', exact: true }).check()
+  await appleDirectory.getByRole('checkbox', { name: '仅看工作台已使用' }).check()
+  await appleDirectory.getByText('共 1 个地址', { exact: true }).waitFor()
+  assert.equal(await appleDirectory.getByText('directory-inactive-unused@icloud.com', { exact: true }).count(), 0)
+  await appleDirectory.getByText('已选 0 个', { exact: true }).waitFor()
+  await appleDirectory.getByText('工作台已使用', { exact: true }).waitFor()
   await appleDirectory.getByRole('checkbox', { name: '选择 directory-inactive@icloud.com' }).check()
   assert.equal(await appleDirectory.getByText('directory-active@icloud.com', { exact: true }).count(), 0)
   await appleDirectory.getByRole('button', { name: /^批量永久删除\s*（1）$/ }).click()

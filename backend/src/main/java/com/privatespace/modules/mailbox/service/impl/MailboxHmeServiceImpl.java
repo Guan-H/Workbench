@@ -93,15 +93,15 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter) {
+    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter, boolean poolUsedOnly) {
         if (!APPLE_FILTERS.contains(filter)) throw new ApiException(400, "HME_APPLE_FILTER_INVALID", "Apple 地址筛选条件无效。");
         return transactions.execute(transaction -> {
             var connection = mapper.connection(owner);
             if (connection == null) return new AppleAddressPage(List.of(), 1, 0, APPLE_PAGE_SIZE);
             String identity = connection.appleIdentity();
-            int total = apple.count(owner, identity, filter);
+            int total = apple.count(owner, identity, filter, poolUsedOnly);
             int page = Math.min(Math.max(1, requestedPage), Math.max(1, (total + APPLE_PAGE_SIZE - 1) / APPLE_PAGE_SIZE));
-            return new AppleAddressPage(apple.addresses(owner, identity, filter, APPLE_PAGE_SIZE, (page - 1) * APPLE_PAGE_SIZE),
+            return new AppleAddressPage(apple.addresses(owner, identity, filter, poolUsedOnly, APPLE_PAGE_SIZE, (page - 1) * APPLE_PAGE_SIZE),
                     page, total, APPLE_PAGE_SIZE);
         });
     }

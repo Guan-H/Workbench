@@ -49,6 +49,7 @@ import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -323,6 +324,11 @@ class MailboxConsoleIT {
                 FIRST, 1796651656036L, "active", false));
         appleDirectory.save(1, "123", new AppleAddress("directory-inactive", "directory-inactive@icloud.com", "测试停用地址", "",
                 FIRST, 1796651656035L, "inactive", false));
+        appleDirectory.save(1, "123", new AppleAddress("directory-inactive-unused", "directory-inactive-unused@icloud.com", "测试未使用地址", "",
+                FIRST, 1796651656034L, "inactive", false));
+        registerFixtureAlias(alphaId, "directory-inactive@icloud.com");
+        assertThat(require("POST", "/mailbox/hide-my-email/pool/mark-used",
+                Map.of("addresses", List.of("directory-inactive@icloud.com")), 200).path("marked").asInt()).isOne();
         boolean browserEnabled = "1".equals(System.getenv("IT_MAILBOX_BROWSER"));
         if (browserEnabled) {
             for (int index = 1; index <= 16; index++) {
@@ -370,7 +376,13 @@ class MailboxConsoleIT {
         require("POST", directory + "/directory-inactive/deactivate", null, 409);
         require("POST", directory + "/missing/delete", null, 409);
         require("POST", directory + "/sync", null, 502);
-        assertThat(require("GET", directory, null, 200).path("total").asInt()).isEqualTo(2);
+        assertThat(require("GET", directory, null, 200).path("total").asInt()).isEqualTo(3);
+        var used = require("GET", directory + "?poolUsedOnly=true&filter=inactive&page=2", null, 200);
+        assertThat(used.path("total").asInt()).isOne();
+        assertThat(used.path("page").asInt()).isOne();
+        assertThat(used.path("items").get(0).path("address").asString()).isEqualTo("directory-inactive@icloud.com");
+        assertThat(used.path("items").get(0).path("poolUsed").asBoolean()).isTrue();
+        assertThat(require("GET", directory + "?poolUsedOnly=true&filter=active", null, 200).path("items").isEmpty()).isTrue();
 
         String address = "directory-active@icloud.com";
         registerFixtureAlias(mailboxId, address, true);
@@ -382,7 +394,24 @@ class MailboxConsoleIT {
         assertThat(hme.availableAddresses(1, List.of(address))).isEmpty();
         assertThat(hme.addressJob(1, address)).isNotNull();
         assertThat(require("GET", root, null, 200).path("availableCount").asInt()).isEqualTo(available - 1);
-        System.out.println("PASS: persisted Apple directory, state validation, and safe handling of an unavailable upstream.");
+        require("POST", root + "/pool/mark-used", Map.of("addresses", List.of(address)), 200);
+        assertThat(require("GET", directory + "?poolUsedOnly=true", null, 200).path("total").asInt()).isEqualTo(2);
+
+        var moreUsed = new ArrayList<String>();
+        for (int index = 1; index <= 15; index++) {
+            String alias = "directory-used-" + index + "@icloud.com";
+            appleDirectory.save(1, "123", new AppleAddress("used-" + index, alias, "", "", FIRST,
+                    1796651656036L + index, "inactive", false));
+            registerFixtureAlias(mailboxId, alias);
+            moreUsed.add(alias);
+        }
+        require("POST", root + "/pool/mark-used", Map.of("addresses", moreUsed), 200);
+        var usedPageTwo = require("GET", directory + "?poolUsedOnly=true&filter=inactive&page=2", null, 200);
+        assertThat(usedPageTwo.path("total").asInt()).isEqualTo(16);
+        assertThat(usedPageTwo.path("page").asInt()).isEqualTo(2);
+        assertThat(usedPageTwo.path("items").size()).isOne();
+        assertThat(usedPageTwo.path("items").get(0).path("address").asString()).isEqualTo("directory-inactive@icloud.com");
+        System.out.println("PASS: persisted Apple directory, combined pool usage and Apple state pagination, and upstream failure handling.");
     }
 
     private void verifyAliasPool(String mailboxId) throws Exception {

@@ -10,24 +10,26 @@ import java.util.List;
 
 @Mapper
 public interface MailboxHmeAppleMapper {
-    @Select("""
-            SELECT COUNT(*) FROM mailbox_hme_apple_address
-            WHERE owner_id = #{owner} AND apple_identity = #{identity} AND (#{filter} = 'all' OR state = #{filter})
-            """)
-    int count(int owner, String identity, String filter);
+    String FILTERED_ADDRESSES = """
+            FROM mailbox_hme_apple_address remote
+            LEFT JOIN mailbox_hme_address pool ON pool.owner_id = remote.owner_id
+                AND pool.address = remote.address AND pool.consumed_at IS NOT NULL
+            WHERE remote.owner_id = #{owner} AND remote.apple_identity = #{identity}
+                AND (#{filter} = 'all' OR remote.state = #{filter})
+                AND (#{poolUsedOnly} = FALSE OR pool.address IS NOT NULL)
+            """;
+
+    @Select("SELECT COUNT(*)\n" + FILTERED_ADDRESSES)
+    int count(int owner, String identity, String filter, boolean poolUsedOnly);
 
     @Select("""
             SELECT remote.anonymous_id AS id, remote.address, remote.label, remote.note, remote.forward_to,
-                remote.created_at_ms AS created_at, remote.state,
-                EXISTS (SELECT 1 FROM mailbox_hme_address a WHERE a.owner_id = remote.owner_id
-                    AND a.address = remote.address AND a.consumed_at IS NOT NULL) AS pool_used
-            FROM mailbox_hme_apple_address remote
-            WHERE remote.owner_id = #{owner} AND remote.apple_identity = #{identity}
-                AND (#{filter} = 'all' OR remote.state = #{filter})
+                remote.created_at_ms AS created_at, remote.state, (pool.address IS NOT NULL) AS pool_used
+            """ + FILTERED_ADDRESSES + """
             ORDER BY remote.created_at_ms DESC, remote.anonymous_id
             LIMIT #{pageSize} OFFSET #{offset}
             """)
-    List<AppleAddress> addresses(int owner, String identity, String filter, int pageSize, int offset);
+    List<AppleAddress> addresses(int owner, String identity, String filter, boolean poolUsedOnly, int pageSize, int offset);
 
     @Update("""
             UPDATE mailbox_hme_apple_address SET state = 'unknown'

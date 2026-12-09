@@ -165,8 +165,8 @@ export const mailboxApi = {
     apiResponse('/mailbox/hide-my-email/jobs', { method: 'POST', body: JSON.stringify(body) }),
   retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
   cancelHiddenRetry: (id: string) => apiResponse(`/mailbox/hide-my-email/jobs/${encodeURIComponent(id)}/cancel-retry`, { method: 'POST' }),
-  appleAddresses: (page: number, filter: AppleAddressFilter, signal: AbortSignal) =>
-    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter })}`, { signal }),
+  appleAddresses: (page: number, filter: AppleAddressFilter, poolUsedOnly: boolean, signal: AbortSignal) =>
+    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter, poolUsedOnly: String(poolUsedOnly) })}`, { signal }),
   syncAppleAddresses: () => apiResponse(`${appleAddressesPath}/sync`, { method: 'POST' }),
   changeAppleAddress: (id: string, action: AppleAddressAction) =>
     apiResponse(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
