@@ -1,13 +1,16 @@
 package com.privatespace.modules.mailbox.service;
 
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddressPage;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ExportAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.PoolAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Status;
 
 import java.util.List;
+import java.util.UUID;
 
 public interface MailboxHmeService {
     boolean available();
@@ -15,6 +18,12 @@ public interface MailboxHmeService {
     boolean directoryAvailable(int owner);
 
     Status status(int owner, int page, String filter);
+
+    AppleAddressPage appleAddresses(int owner, int page, String filter);
+
+    void syncAppleAddresses(int owner);
+
+    void changeAppleAddress(int owner, String id, boolean delete);
 
     Alias claim(int owner, ClaimRequest request);
 
@@ -24,9 +33,15 @@ public interface MailboxHmeService {
 
     List<String> exportAvailable(int owner, List<String> selectedAddresses);
 
+    String exportAndMarkUsed(int owner, ExportAddressesRequest request);
+
+    int markAvailableUsed(int owner, PoolAddressesRequest request);
+
     void connect(int owner, ConnectRequest request);
 
     void generate(int owner, GenerateRequest request);
 
     void retry(int owner);
+
+    void cancelRetry(int owner, UUID id);
 }

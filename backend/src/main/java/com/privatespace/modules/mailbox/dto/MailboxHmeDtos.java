@@ -31,6 +31,9 @@ public final class MailboxHmeDtos {
     public record PoolAddressesRequest(@NotNull @Size(min = 1, max = 1000)
                                   List<@NotBlank @Email @Size(max = 254) String> addresses) {}
 
+    public record ExportAddressesRequest(@NotNull UUID requestId, @Size(min = 1, max = 1000)
+                                         List<@NotBlank @Email @Size(max = 254) String> addresses) {}
+
     public record AddedToPool(int added) {}
     public record MarkedUsed(int marked) {}
 
@@ -42,4 +45,9 @@ public final class MailboxHmeDtos {
 
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
                          Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}
+
+    public record AppleAddress(String id, String address, String label, String note, String forwardTo,
+                               Long createdAt, String state, boolean poolUsed) {}
+
+    public record AppleAddressPage(List<AppleAddress> items, int page, int total, int pageSize) {}
 }

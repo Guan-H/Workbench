@@ -18,6 +18,7 @@ MAX_RESPONSE = 2 * 1024 * 1024
 MAX_RETRY_SECONDS = 2_147_483_647
 TLS = ssl.create_default_context()
 PARTITION = re.compile(r"[0-9]{1,4}")
+ANONYMOUS_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]{1,189}")
 WEB_QUERY = "?clientBuildNumber=2626Build17&clientMasteringNumber=2626Build17&clientId=&dsid="
 LIST_PATH = "/v2/hme/list" + WEB_QUERY
@@ -132,6 +133,34 @@ def list_addresses(region, partition, cookie):
     return entries
 
 
+def directory_entry(entry):
+    if not isinstance(entry, dict):
+        raise AppleError("upstream_unavailable")
+    anonymous_id, address, active = (entry.get(key) for key in ("anonymousId", "hme", "isActive"))
+    if (not isinstance(anonymous_id, str) or not ANONYMOUS_ID.fullmatch(anonymous_id)
+            or not isinstance(address, str) or not ADDRESS.fullmatch(address) or type(active) is not bool):
+        raise AppleError("upstream_unavailable")
+    label, note, forward_to = (entry.get(key) or "" for key in ("label", "note", "forwardToEmail"))
+    if not all(isinstance(value, str) for value in (label, note, forward_to)):
+        raise AppleError("upstream_unavailable")
+    created = entry.get("createTimestamp")
+    return {"id": anonymous_id, "address": address.lower(), "label": label[:256], "note": note[:1024],
+            "forwardTo": forward_to[:254], "createdAt": created if type(created) is int and 0 <= created <= 253402300799999 else None,
+            "state": "active" if active else "inactive"}
+
+
+def change_address(action, data, region, partition, cookie):
+    anonymous_id, identity = data.get("anonymousId"), data.get("identity")
+    if (not isinstance(anonymous_id, str) or not ANONYMOUS_ID.fullmatch(anonymous_id)
+            or not isinstance(identity, str) or not re.fullmatch(r"[0-9]{1,32}", identity)):
+        raise AppleError("invalid_request")
+    response = apple_request(region, cookie, "POST", "/v1/hme" + action + WEB_QUERY + identity,
+                             partition=partition, payload={"anonymousId": anonymous_id})
+    if response.get("success") is not True:
+        hme_result(response)
+    return {"changed": True}
+
+
 def hme_result(data):
     result = data.get("result")
     if data.get("success") is True and isinstance(result, dict):
@@ -163,6 +192,10 @@ def operation(action, data):
     apple_host(region, partition)
     if partition is None:
         raise AppleError("invalid_request")
+    if action == "/directory":
+        return {"items": [directory_entry(entry) for entry in list_addresses(region, partition, cookie)]}
+    if action in {"/deactivate", "/delete"}:
+        return change_address(action, data, region, partition, cookie)
     if action == "/generate":
         result = hme_result(apple_request(region, cookie, "POST", "/v1/hme/generate" + WEB_QUERY,
                              partition=partition, payload={"langCode": "zh-cn" if region == "china" else "en-us"}))
@@ -202,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(authorization, self.server.authorization):
             self.reply(401, {"error": "unauthorized"})
             return
-        if self.path not in {"/account", "/generate", "/reserve", "/lookup"}:
+        if self.path not in {"/account", "/generate", "/reserve", "/lookup", "/directory", "/deactivate", "/delete"}:
             self.reply(404, {"error": "invalid_request"})
             return
         try:

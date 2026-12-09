@@ -624,38 +624,50 @@ try {
   }), mailboxColors)
   assert.equal(await pool.getByRole('button', { name: '随机领取' }).evaluate(button => getComputedStyle(button).backgroundColor), 'rgb(0, 97, 201)')
   const poolRecords = pool.getByRole('list', { name: '地址记录列表' })
+  const poolPager = pool.locator('.hme-page')
+  const poolLayout = () => hidden.locator('.hme-dialog').evaluate(dialog => {
+    return [dialog, dialog.querySelector('.hme-addresses'), dialog.querySelector('.hme-pool-footer')].map(element => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return [x, y, width, height]
+    })
+  })
   const desktopViewport = page.viewportSize()
   for (const viewport of [desktopViewport, { width: 375, height: 620 }]) {
     await page.setViewportSize(viewport)
-    assert.ok(await poolRecords.evaluate(list => {
+    const poolScroll = await poolRecords.evaluate(list => {
       const pager = list.parentElement.querySelector('.hme-page')
       const pageTop = pager.getBoundingClientRect().top
       list.scrollTop = list.scrollHeight
       const scrollable = list.scrollTop > 0 && list.scrollWidth <= list.clientWidth
       list.scrollTop = 0
-      return scrollable && pager.getBoundingClientRect().top === pageTop && pager.getBoundingClientRect().bottom <= innerHeight
-    }), 'Keep the address list scrollable with pagination in view.')
+      const pagerBounds = pager.getBoundingClientRect()
+      return { scrollable, pageTop, pagerTop: pagerBounds.top, pagerBottom: pagerBounds.bottom, height: innerHeight }
+    })
+    assert.ok(poolScroll.scrollable && poolScroll.pagerTop === poolScroll.pageTop && poolScroll.pagerBottom <= poolScroll.height,
+      `Keep the address list scrollable with pagination in view: ${JSON.stringify({ viewport, ...poolScroll })}`)
     const bounds = await hidden.locator('.hme-dialog').boundingBox()
     assert.ok(bounds.width <= viewport.width && bounds.height <= Math.min(740, viewport.height - 24))
     if (viewport.width >= 920) assert.ok(bounds.width >= 900 && bounds.height >= 600)
+    const firstPageLayout = await poolLayout()
+    const firstPageCount = await poolRecords.getByRole('listitem').count()
+    await poolPager.getByRole('button', { name: '下一页' }).click()
+    await poolPager.getByText(/^第 2 \/ 2 页$/).waitFor()
+    assert.ok(await poolRecords.getByRole('listitem').count() < firstPageCount)
+    assert.deepEqual(await poolLayout(), firstPageLayout, 'Keep the dialog, records and footer fixed on a partially filled page.')
+    await poolPager.getByRole('button', { name: '上一页' }).click()
+    await poolPager.getByText(/^第 1 \/ 2 页$/).waitFor()
   }
   await page.setViewportSize(desktopViewport)
   await page.screenshot({ path: fileURLToPath(new URL('mailbox-alias-pool-desktop.png', screenshots)) })
-  const [allAliases] = await Promise.all([
-    page.waitForEvent('download'),
-    pool.getByRole('button', { name: '导出全部可使用', exact: true }).click(),
-  ])
-  assert.equal(allAliases.suggestedFilename(), 'icloud-available-addresses.txt')
-  assert.equal(await readFile(await allAliases.path(), 'utf8'), 'pool-browser-new@private.icloud.com\n')
   const poolFilter = pool.getByRole('combobox', { name: '地址记录' })
-  await poolFilter.selectOption('available')
-  await pool.getByRole('checkbox', { name: '选择 pool-browser-new@private.icloud.com', exact: true }).check()
-  const [selectedAliases] = await Promise.all([
-    page.waitForEvent('download'),
-    pool.getByRole('button', { name: '导出所选', exact: true }).click(),
-  ])
-  assert.equal(await readFile(await selectedAliases.path(), 'utf8'), 'pool-browser-new@private.icloud.com\n')
-  await poolFilter.selectOption('all')
+  await pool.getByRole('button', { name: '复制所有可用邮箱', exact: true }).click()
+  const copiedAddresses = page.getByRole('dialog', { name: '复制可用邮箱', exact: true })
+  await copiedAddresses.getByRole('textbox', { name: '复制的邮箱地址' }).waitFor()
+  assert.equal(await copiedAddresses.getByRole('textbox', { name: '复制的邮箱地址' }).inputValue(), 'pool-browser-new@private.icloud.com')
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'pool-browser-new@private.icloud.com')
+  await copiedAddresses.getByRole('textbox', { name: '复制的邮箱地址' }).press('Escape')
+  await copiedAddresses.waitFor({ state: 'hidden' })
+  await pool.getByText('可使用 1 个', { exact: true }).waitFor()
   await pool.getByRole('textbox', { name: '用途备注' }).fill('浏览器测试领取')
   await pool.getByRole('button', { name: '随机领取' }).click()
   const aliasInbox = hidden.getByRole('region', { name: '匿名地址来信' })
@@ -740,7 +752,7 @@ try {
   await manuallyMarked.getByRole('button', { name: '复制', exact: true }).click()
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'pool-browser-old@private.icloud.com')
   await hidden.getByRole('button', { name: '生成地址', exact: true }).click()
-  await hidden.getByRole('textbox', { name: '标签', exact: true }).fill('批量生成验收')
+  await hidden.getByRole('textbox', { name: '标签', exact: true }).fill('取消重试验收')
   await hidden.getByRole('spinbutton', { name: '数量', exact: true }).fill('50')
   await hidden.getByRole('button', { name: '批量生成', exact: true }).click()
   const batchProgress = hidden.getByRole('status', { name: '批量生成进度' })
@@ -748,7 +760,77 @@ try {
   await batchProgress.getByText('剩余 50 个', { exact: true }).waitFor()
   await hidden.getByRole('button', { name: '地址池', exact: true }).click()
   await batchProgress.getByText('剩余 50 个', { exact: true }).waitFor()
+  await writeFile(`${arrivalTrigger}-batch-limit`, '')
+  await batchProgress.getByText('等待重试', { exact: true }).waitFor()
+  const cancelRetryButton = batchProgress.getByRole('button', { name: '取消重试', exact: true })
+  const cancelRetryDialog = page.getByRole('dialog', { name: '取消批量生成重试', exact: true })
+  await cancelRetryButton.click()
+  await cancelRetryDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await cancelRetryButton.click()
+  await cancelRetryDialog.getByRole('button', { name: '确认取消重试', exact: true }).click()
+  await batchProgress.getByText('已取消重试', { exact: true }).waitFor()
+  await batchProgress.getByText('已取消 50 个', { exact: true }).waitFor()
+  await hidden.getByRole('button', { name: 'Apple 地址管理', exact: true }).click()
+  const appleDirectory = hidden.getByRole('region', { name: 'Apple 地址列表' })
+  await appleDirectory.getByText('directory-active@icloud.com', { exact: true }).waitFor()
+  const appleFilter = appleDirectory.getByRole('combobox', { name: 'Apple 状态' })
+  await appleFilter.selectOption('inactive')
+  await appleDirectory.getByRole('checkbox', { name: '选择 directory-inactive@icloud.com' }).check()
+  assert.equal(await appleDirectory.getByText('directory-active@icloud.com', { exact: true }).count(), 0)
+  await appleDirectory.getByRole('button', { name: /^批量永久删除\s*（1）$/ }).click()
+  const appleDelete = page.getByRole('dialog', { name: '批量永久删除 Apple 地址' })
+  await appleDelete.getByText('directory-inactive@icloud.com', { exact: true }).waitFor()
+  const appleDeleteCancel = appleDelete.getByRole('button', { name: '取消', exact: true })
+  await appleDeleteCancel.press('Shift+Tab')
+  assert.ok(await appleDelete.getByRole('list', { name: '此次操作的地址' }).evaluate(list => list === document.activeElement))
+  await appleDeleteCancel.click()
+
+  await hidden.getByRole('button', { name: '地址池', exact: true }).click()
+  async function admitBrowserAddresses(...ids) {
+    await poolFilter.selectOption('review')
+    for (const id of ids) {
+      await pool.getByRole('checkbox', { name: `选择 pool-history-${id}@private.icloud.com`, exact: true }).check()
+    }
+    await pool.getByRole('button', { name: '纳入地址池', exact: true }).click()
+    await page.getByRole('dialog', { name: '纳入地址池' }).getByRole('button', { name: '确认纳入' }).click()
+    await pool.getByText(`可使用 ${ids.length} 个`, { exact: true }).waitFor()
+    await poolFilter.selectOption('available')
+  }
+  await admitBrowserAddresses(15)
+  await pool.getByRole('button', { name: '复制所有可用邮箱', exact: true }).click()
+  await copiedAddresses.getByRole('button', { name: '标记为已使用', exact: true }).click()
+  await copiedAddresses.getByText('已确认标记 1 个地址为已使用。', { exact: true }).waitFor()
+  await copiedAddresses.getByRole('button', { name: '关闭', exact: true }).click()
+  await pool.getByText('可使用 0 个', { exact: true }).waitFor()
+
+  await admitBrowserAddresses(14, 13)
+  await pool.getByRole('checkbox', { name: '选择 pool-history-14@private.icloud.com', exact: true }).check()
+  // Deliver the actual command to MySQL via HTTP, then lose the response to exercise receipt recovery.
+  await page.route('**/api/v1/mailbox/hide-my-email/pool/export-and-mark', async route => {
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    assert.equal(await response.text(), 'pool-history-14@private.icloud.com\n')
+    await route.abort('failed')
+  }, { times: 1 })
+  await pool.getByRole('button', { name: '导出所选', exact: true }).click()
+  const retryExport = pool.getByRole('button', { name: '重试导出', exact: true })
+  await retryExport.waitFor()
   await hidden.getByRole('button', { name: '关闭', exact: true }).click()
+  await hidden.waitFor({ state: 'detached' })
+  await accounts.getByRole('button', { name: '隐藏邮件地址' }).click()
+  const [selectedAliases] = await Promise.all([
+    page.waitForEvent('download'), retryExport.click(),
+  ])
+  assert.equal(await readFile(await selectedAliases.path(), 'utf8'), 'pool-history-14@private.icloud.com\n')
+  await pool.getByText('可使用 1 个', { exact: true }).waitFor()
+  const [allAliases] = await Promise.all([
+    page.waitForEvent('download'), pool.getByRole('button', { name: '导出全部可使用', exact: true }).click(),
+  ])
+  assert.equal(allAliases.suggestedFilename(), 'icloud-available-addresses.txt')
+  assert.equal(await readFile(await allAliases.path(), 'utf8'), 'pool-history-13@private.icloud.com\n')
+  await pool.getByText('可使用 0 个', { exact: true }).waitFor()
+  await hidden.getByRole('button', { name: '关闭', exact: true }).click()
+  await hidden.waitFor({ state: 'detached' })
   assert.deepEqual(errors, [])
   console.log('PASS: mailbox actions, optional history removal, cross-page local message deletion, and anonymous address pool controls.')
 } finally {

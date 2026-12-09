@@ -11,7 +11,7 @@ function key(event: KeyboardEvent) {
   event.stopPropagation()
   if (event.key === 'Escape') emit('answer', false)
   if (event.key === 'Tab') {
-    const controls = [...panel.value!.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')]
+    const controls = [...panel.value!.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex="0"]')]
     const first = controls[0]
     const last = controls.at(-1)
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }

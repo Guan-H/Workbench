@@ -70,6 +70,27 @@ class GeneratorSecurityTest(unittest.TestCase):
                 generator.account("global", "fixture=fake")
             self.assertEqual(error.exception.code, "maildomain_unavailable")
 
+    def test_directory_preserves_inactive_state_and_address_identifier(self):
+        entry = {"anonymousId": "sample_id", "hme": "sample@icloud.com", "isActive": False, "label": "旧地址",
+                 "forwardToEmail": "forward@example.test", "createTimestamp": 1796651656036}
+        self.assertEqual(generator.directory_entry(entry), {
+            "id": "sample_id", "address": "sample@icloud.com", "state": "inactive", "label": "旧地址", "note": "",
+            "forwardTo": "forward@example.test", "createdAt": 1796651656036,
+        })
+        with self.assertRaises(generator.AppleError):
+            generator.directory_entry({**entry, "isActive": "false"})
+
+    def test_address_changes_send_only_validated_identifier(self):
+        data = {"region": "china", "partition": "217", "cookie": "fixture=fake", "identity": "123", "anonymousId": "sample_id"}
+        for action in ("/deactivate", "/delete"):
+            with self.subTest(action=action), patch.object(generator, "apple_request", return_value={"success": True}) as request:
+                self.assertEqual(generator.operation(action, data), {"changed": True})
+                request.assert_called_once_with("china", "fixture=fake", "POST", "/v1/hme" + action + generator.WEB_QUERY + "123",
+                                                partition="217", payload={"anonymousId": "sample_id"})
+        with patch.object(generator, "apple_request") as request, self.assertRaises(generator.AppleError):
+            generator.operation("/delete", {**data, "identity": "123&other=1"})
+            request.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

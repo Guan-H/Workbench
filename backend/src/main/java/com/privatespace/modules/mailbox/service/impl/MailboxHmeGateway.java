@@ -1,5 +1,6 @@
 package com.privatespace.modules.mailbox.service.impl;
 
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddress;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -11,6 +12,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -20,6 +24,7 @@ final class MailboxHmeGateway {
     private static final Set<String> WORKER_ERRORS = Set.of("rate_limited", "auth_required", "unavailable",
             "maildomain_unavailable", "region_mismatch");
     private static final int MAX_RESPONSE = 8192;
+    private static final int MAX_DIRECTORY_RESPONSE = 4 * 1024 * 1024;
 
     private final HttpClient client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(3)).build();
@@ -67,6 +72,32 @@ final class MailboxHmeGateway {
                 "address", address, "label", label)).path("reserved").asBoolean()) throw unavailable();
     }
 
+    List<AppleAddress> directory(String region, String partition, String cookie) {
+        var entries = send("/directory", Map.of("region", region, "partition", partition, "cookie", cookie))
+                .path("items");
+        if (!entries.isArray()) throw unavailable();
+        var aliases = new ArrayList<AppleAddress>();
+        var identifiers = new HashSet<String>();
+        for (var entry : entries) {
+            String id = entry.path("id").asString();
+            String address = entry.path("address").asString();
+            String state = entry.path("state").asString();
+            if (!id.matches("[A-Za-z0-9_-]{1,128}") || !identifiers.add(id) || address.length() > 254
+                    || !address.matches("[!-~]+@[A-Za-z0-9.-]+") || !(state.equals("active") || state.equals("inactive"))) {
+                throw unavailable();
+            }
+            aliases.add(new AppleAddress(id, address, entry.path("label").asString(), entry.path("note").asString(),
+                    entry.path("forwardTo").asString(), entry.path("createdAt").isIntegralNumber() ? entry.path("createdAt").asLong() : null,
+                    state, false));
+        }
+        return aliases;
+    }
+
+    void changeAddress(String region, String partition, String cookie, String identity, String id, boolean delete) {
+        if (!send(delete ? "/delete" : "/deactivate", Map.of("region", region, "partition", partition,
+                "cookie", cookie, "identity", identity, "anonymousId", id)).path("changed").asBoolean()) throw unavailable();
+    }
+
     private JsonNode send(String path, Map<String, String> body) {
         if (!ready()) throw unavailable();
         var request = HttpRequest.newBuilder(endpoint.resolve(path)).timeout(Duration.ofSeconds(path.equals("/account") ? 28 : 18))
@@ -76,8 +107,9 @@ final class MailboxHmeGateway {
             var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try (var stream = response.body()) {
                 if (response.statusCode() != 200) throw unavailable();
-                byte[] bytes = stream.readNBytes(MAX_RESPONSE + 1);
-                if (bytes.length > MAX_RESPONSE) throw unavailable();
+                int limit = path.equals("/directory") ? MAX_DIRECTORY_RESPONSE : MAX_RESPONSE;
+                byte[] bytes = stream.readNBytes(limit + 1);
+                if (bytes.length > limit) throw unavailable();
                 var data = json.readTree(bytes);
                 if (data == null || !data.isObject()) throw unavailable();
                 if (!data.has("error")) return data;

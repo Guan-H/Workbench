@@ -1879,9 +1879,13 @@ V50 在匿名地址记录中保存 `consumed_at`。`claimed` 筛选仍包含全�
 
 V51 的 `POST /api/v1/mailbox/hide-my-email/jobs` 接受 `count` 为 1 至 50。同一工作台账号保留一批进行中的任务。限流后保存 `rate_limit_delay_seconds` 和 `next_attempt_at`，后台重启后按记录继续。Apple 给出等待时长时至少遵守该时长，首次本地等待至少 30 秒。缺少时长时首次等待 30 分钟。连续限流时逐次增加本地等待，上限为 4 小时，Apple 要求更长时采用该时长。成功保存一个地址后清除限流等待记录，同时增加批次完成数量并将地址纳入池。
 
+`POST /api/v1/mailbox/hide-my-email/jobs/{id}/cancel-retry` 经登录与 CSRF 鉴权后，按批次 ID 和工作台账户更新处于 `waiting` 且尚未被后台领取的任务。更新成功返回 204，状态为 `cancelled`，保留数量与已入池地址。取消与后台领取通过同一任务行的条件更新互斥，状态已变化或任务已被领取时返回 409，页面重新读取状态。后台不再调度已取消任务。
+
+V54 新增 `mailbox_hme_apple_address`，以工作台账号、Apple 账号和 `anonymousId` 隔离 Apple 地址快照。`GET /api/v1/mailbox/hide-my-email/apple-addresses` 分页查询当前连接的快照，`POST /apple-addresses/sync` 经内部生成器读取 Apple 列表并在事务内更新快照。Apple 未返回的旧地址标记为待核实，已确认删除的状态保留。`POST /apple-addresses/{id}/deactivate` 和 `POST /apple-addresses/{id}/delete` 校验同一账号下的地址状态，分别只接受启用与停用的地址。前端确认后按顺序逐条调用。后端先将该地址排除出领取范围，收到成功结果后保存停用或删除状态。无法确认结果时保留待核实状态，限流或会话被拒时保留请求前状态。已入池地址仍保留原有认领、使用记录和来信，已停用、已删除或待核实地址从可用计数、领取及导出范围排除。同步地址快照不会自动入池。管理功能必须配套更新后端、Web 和内部生成器。
+
 V52 为 `mailbox_hme_address` 增加 `consumption_source`，响应通过 `consumptionSource` 表示 `sheerid`、`manual` 或 `null`。V53 在升级时按拥有者、绑定邮箱及精确收件地址匹配已保存的邮件，解析 `From` 发件地址的 `sheerid.com` 域名或其子域。收件箱和垃圾邮件使用收件地址索引，其他文件夹从原文重读投递标头。V53 使用最早匹配邮件的时间，保留已有使用记录。日常监听和补收在入库事务中应用同一匹配规则。`POST /api/v1/mailbox/hide-my-email/pool/mark-used` 接收 `{ addresses: string[] }`，最多 1000 个地址，按登录用户一次更新，响应 `{ marked: number }`。重复提交保留原来源和时间，随机领取和纳入地址池的条件更新均排除已使用地址。
 
-`GET /api/v1/mailbox/hide-my-email/pool/export` 导出全部可领取地址，`POST` 同一路径接收 `{ addresses: string[] }` 导出所选范围，上限 1000 个。两种方式均按登录用户和随机领取资格读取最新状态，返回禁止缓存的 UTF-8 TXT 附件。
+`GET /api/v1/mailbox/hide-my-email/pool/export` 只读获取全部可领取地址，供「复制所有可用邮箱」使用。保留原路径的只读 `POST` 供既有调用方查询所选范围。网页下载改用 `POST /pool/export-and-mark`，传入 `{ requestId, addresses? }`，省略地址导出全部。服务端锁定符合领取条件的地址，在同一事务标记已使用，并将原 TXT 保存到 V55 的 `mailbox_hme_export_receipt`。按账户和请求编号重试会返回原 TXT，同编号改用不同选择范围时拒绝。全部导出不受选中地址 1000 个的单请求上限影响。复制后的确认通过 `POST /pool/available/mark-used` 提交清单，每请求最多 1000 个，仅更新仍满足领取条件的地址，并返回实际更新数量。TXT 附件禁用缓存。
 
 地址池增加 `available` 和 `awaiting` 筛选。「已使用」对应已有 `consumed` 筛选。弹窗沿用邮件历史接口，按绑定账号和匿名地址筛选。`POST /api/v1/mailbox/refresh` 可通过 `accountId` 只调度该用户收取范围内的一个账号，省略时沿用全局手动刷新。`GET /api/v1/mailbox/messages/{id}?includeSource=false` 返回正文文本和已识别的验证链接，省略参数时仍返回完整详情和原文。
 

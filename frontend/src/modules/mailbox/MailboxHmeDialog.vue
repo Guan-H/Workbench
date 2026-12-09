@@ -5,12 +5,15 @@ import { MailPlus, X } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
 import AppPagination from '../../shared/AppPagination.vue'
 import ConfirmDialog from '../../shared/ConfirmDialog.vue'
+import MailboxHmeAppleDirectory from './MailboxHmeAppleDirectory.vue'
+import MailboxHmeCopyDialog from './MailboxHmeCopyDialog.vue'
 import MailboxHmeInbox from './MailboxHmeInbox.vue'
-import { mailboxApi, mailboxError, type HiddenMailAddress, type HiddenMailPoolFilter, type HiddenMailStatus, type MailboxAccount } from './mailbox-api'
+import { mailboxApi, mailboxError, type HiddenMailAddress, type HiddenMailExportRequest, type HiddenMailPoolFilter, type HiddenMailStatus, type MailboxAccount } from './mailbox-api'
 
 const props = defineProps<{ accounts: MailboxAccount[] }>()
 const emit = defineEmits<{ close: [] }>()
 const maxBatchSize = 50
+const dialogOpen = ref(true)
 const status = ref<HiddenMailStatus>()
 const mailboxId = ref('')
 const region = ref<'global' | 'china'>()
@@ -19,19 +22,25 @@ const label = ref('')
 const count = ref<number | undefined>(5)
 const editing = ref(false)
 const saving = ref(false)
+const paging = ref(false)
 const error = ref('')
 const notice = ref('')
 const page = ref(1)
-const view = ref<'pool' | 'generate' | 'inbox'>('pool')
+const view = ref<'pool' | 'generate' | 'inbox' | 'apple'>('pool')
 const navigation = ref<HTMLElement>()
 const addressList = ref<HTMLUListElement>()
 const poolFilter = ref<HiddenMailPoolFilter>('all')
+const requestedFilter = ref<HiddenMailPoolFilter>()
 const purpose = ref('')
 const claimRequestId = ref<string>()
 const inbox = ref<HiddenMailAddress>()
 const selectedForPool = ref(new Set<string>())
 const selectingUsed = ref(false)
 const poolConfirmation = ref<{ action: 'admit' | 'mark-used'; addresses: string[] }>()
+const cancelConfirmation = ref<NonNullable<HiddenMailStatus['latestJob']>>()
+const pendingExport = defineModel<HiddenMailExportRequest>('pendingExport')
+const copiedAddresses = ref<{ addresses: string[]; clipboardWritten: boolean }>()
+const poolBusy = computed(() => saving.value || paging.value)
 const pages = computed(() => Math.max(1, Math.ceil((status.value?.total ?? 0) / 15)))
 const accountOptions = computed(() => props.accounts.map(account => ({ label: account.email, value: account.id })))
 const mailboxIds = computed(() => new Set(props.accounts.map(account => account.id)))
@@ -54,44 +63,60 @@ const stateNames = {
   auth_required: '需要重新授权',
   complete: '已完成',
   failed: '部分或全部失败',
+  cancelled: '已取消重试',
 }
 const poolStates: Record<HiddenMailAddress['poolState'], { label: string; color?: string }> = {
   review: { label: '待确认' },
   available: { label: '可使用', color: 'success' },
   claimed: { label: '待来信', color: 'blue' },
   consumed: { label: '已使用', color: 'purple' },
+  unavailable: { label: 'Apple 不可用' },
 }
 let active = true
 let interval: ReturnType<typeof setInterval> | undefined
 let request: AbortController | undefined
 
-async function refresh(requestedPage = page.value) {
+async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false) {
   request?.abort()
   const current = new AbortController()
   request = current
+  if (interactive) {
+    paging.value = true
+    requestedFilter.value = filter
+    error.value = ''
+  }
   try {
-    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, poolFilter.value)
+    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter)
     if (!active || current.signal.aborted) return
     if (!status.value) {
       mailboxId.value = value.mailboxId ?? props.accounts[0]?.id ?? ''
       region.value = value.region ?? undefined
+    }
+    if (poolFilter.value !== filter) {
+      poolFilter.value = filter
+      selectedForPool.value = new Set()
+      if (filter === 'consumed') selectingUsed.value = false
     }
     status.value = value
     page.value = value.page
   } catch (cause) {
     if (!current.signal.aborted) error.value = mailboxError(cause)
   } finally {
-    if (request === current) request = undefined
+    if (request === current) {
+      request = undefined
+      paging.value = false
+      requestedFilter.value = undefined
+    }
   }
 }
 
-async function submit(action: () => Promise<unknown>) {
+async function submit(action: () => Promise<unknown>, refreshPage = 1) {
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
     await action()
-    await refresh(1)
+    await refresh(refreshPage)
   } catch (cause) {
     error.value = mailboxError(cause)
   } finally {
@@ -122,10 +147,22 @@ function generate() {
 }
 
 function changePoolFilter(event: Event) {
-  poolFilter.value = (event.target as HTMLSelectElement).value as HiddenMailPoolFilter
-  selectedForPool.value = new Set()
-  if (poolFilter.value === 'consumed') selectingUsed.value = false
-  void refresh(1)
+  const filter = (event.target as HTMLSelectElement).value as HiddenMailPoolFilter
+  void refresh(1, filter, true)
+}
+
+function confirmCancelRetry(accepted: boolean) {
+  const target = cancelConfirmation.value
+  cancelConfirmation.value = undefined
+  if (!accepted || !target || saving.value) return
+  void submit(async () => {
+    try {
+      await mailboxApi.cancelHiddenRetry(target.id)
+    } catch (cause) {
+      await refresh()
+      throw cause
+    }
+  }, page.value)
 }
 
 function canSelect(item: HiddenMailAddress) {
@@ -152,30 +189,67 @@ function updatePoolSelection(addresses: string[], selected: boolean) {
   selectedForPool.value = next
 }
 
-async function exportAddresses(all: boolean) {
-  const selected = all ? undefined : [...selectedForPool.value]
-  if (saving.value || selected?.length === 0) return
+function startExport(all: boolean) {
+  const addresses = all ? undefined : [...selectedForPool.value]
+  if (poolBusy.value || pendingExport.value || addresses?.length === 0) return
+  const attempt = { requestId: crypto.randomUUID(), addresses }
+  pendingExport.value = attempt
+  void exportAddresses(attempt)
+}
+
+async function exportAddresses(attempt: HiddenMailExportRequest | undefined) {
+  if (!attempt || poolBusy.value) return
   saving.value = true
   error.value = ''
   notice.value = ''
   try {
-    const response = await mailboxApi.exportHiddenAvailable(selected)
+    const response = await mailboxApi.exportHiddenAvailable(attempt)
     const text = await response.text()
     if (!active) return
-    if (!text) {
-      notice.value = '没有可导出的地址。'
+    if (text) {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'icloud-available-addresses.txt'
+        link.click()
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 60_000)
+      }
+    }
+    pendingExport.value = undefined
+    selectedForPool.value = new Set()
+    notice.value = text ? `已导出并标记 ${text.trimEnd().split('\n').length} 个地址为已使用` : '没有可导出的地址。'
+    await refresh()
+  } catch (cause) {
+    if (active) error.value = `${mailboxError(cause)} 可点击「重试导出」重新下载本次地址。`
+  } finally {
+    saving.value = false
+  }
+}
+
+async function copyAvailableAddresses() {
+  if (poolBusy.value || !status.value?.availableCount) return
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    const response = await mailboxApi.copyHiddenAvailable()
+    const addresses = (await response.text()).trim().split(/\r?\n/).filter(Boolean)
+    if (!active || !dialogOpen.value) return
+    if (!addresses.length) {
+      notice.value = '没有可复制的地址。'
       await refresh()
       return
     }
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = 'icloud-available-addresses.txt'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
-    const exported = text.trimEnd().split('\n').length
-    notice.value = `已导出 ${exported} 个可使用地址`
-    if (selected && exported < selected.length) await refresh()
+    let clipboardWritten = false
+    try {
+      await navigator.clipboard.writeText(addresses.join('\n'))
+      clipboardWritten = true
+    } catch {
+      // Keep the list accessible for manual copying if clipboard permission was denied.
+    }
+    if (active && dialogOpen.value) copiedAddresses.value = { addresses, clipboardWritten }
   } catch (cause) {
     if (active) error.value = mailboxError(cause)
   } finally {
@@ -244,6 +318,10 @@ watch([page, poolFilter], () => {
   if (addressList.value) addressList.value.scrollTop = 0
 })
 
+watch(view, (current, previous) => {
+  if (current === 'pool' && previous === 'apple') void refresh()
+})
+
 onMounted(() => {
   void refresh()
   interval = setInterval(() => {
@@ -259,29 +337,39 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppDialog label="iCloud 隐藏邮件地址" :width="920">
-    <section class="mail-account-form mailbox-surface hme-dialog" :class="{ 'hme-dialog-pool': view === 'pool' }">
+  <AppDialog label="iCloud 隐藏邮件地址" :width="920" :open="dialogOpen" :after-close="() => emit('close')"
+    transition-name="hme-modal-fade" mask-transition-name="hme-modal-fade">
+    <section class="mail-account-form mailbox-surface hme-dialog">
       <header class="mail-account-header hme-header">
         <span class="mail-account-icon"><MailPlus :size="17" aria-hidden="true" /></span>
         <h2>iCloud 隐藏邮件地址</h2>
-        <AButton type="text" aria-label="关闭" title="关闭" @click="emit('close')"><X :size="18" aria-hidden="true" /></AButton>
+        <AButton type="text" aria-label="关闭" title="关闭" :disabled="saving && !!pendingExport"
+          @click="dialogOpen = false"><X :size="18" aria-hidden="true" /></AButton>
       </header>
       <div v-if="view !== 'inbox'" ref="navigation" class="hme-navigation" role="group" aria-label="隐藏地址功能">
         <AButton type="text" :aria-pressed="view === 'pool'" @click="view = 'pool'">地址池</AButton>
         <AButton type="text" :aria-pressed="view === 'generate'" @click="view = 'generate'">生成地址</AButton>
+        <AButton type="text" :aria-pressed="view === 'apple'" @click="view = 'apple'">Apple 地址管理</AButton>
       </div>
-      <div class="mail-account-fields hme-content">
+      <div :key="view" class="mail-account-fields hme-content" :class="{ 'hme-content-pool': view === 'pool' || view === 'apple' }">
         <MailboxHmeInbox v-if="view === 'inbox' && inbox" :key="inbox.address" :alias="inbox" @back="backToPool" @copy="copy" />
-        <div v-if="job && (view === 'generate' || view === 'pool' && pending)" class="mail-card hme-status" role="status" aria-label="批量生成进度">
+        <MailboxHmeAppleDirectory v-if="view === 'apple'" :open="dialogOpen"
+          :can-manage="!!status?.available && !!connectedEmail && !status?.needsAuth" :needs-auth="!!status?.needsAuth"
+          @changed="refresh()" @authorize="view = 'generate'; editing = true" />
+        <p v-if="view !== 'apple' && !status && !error" class="hme-hint" role="status">正在读取隐藏邮件地址…</p>
+        <div v-if="job && (view === 'generate' || view === 'pool' && (pending || job.state === 'cancelled'))" class="mail-card hme-status" role="status" aria-label="批量生成进度">
           <div class="hme-job-summary">
-            <ATag :color="job.state === 'complete' ? 'success' : job.state === 'failed' ? 'error' : 'processing'">{{ stateNames[job.state] }}</ATag>
+            <ATag :color="job.state === 'complete' ? 'success' : job.state === 'failed' ? 'error' : job.state === 'cancelled' ? undefined : 'processing'">{{ stateNames[job.state] }}</ATag>
             <strong>已生成 {{ job.completedCount }} / {{ job.requestedCount }}</strong>
-            <span>剩余 {{ job.requestedCount - job.completedCount }} 个</span>
+            <span>{{ job.state === 'cancelled' ? '已取消' : '剩余' }} {{ job.requestedCount - job.completedCount }} 个</span>
           </div>
-          <p v-if="job.state === 'waiting'" class="hme-hint">
-            {{ job.error === 'rate_limited' ? 'Apple 暂时限制创建。' : '暂时无法完成。' }}
-            下次重试 <time :datetime="job.nextAttemptAt">{{ new Date(job.nextAttemptAt).toLocaleString('zh-CN') }}</time>
-          </p>
+          <div v-if="job.state === 'waiting'" class="hme-job-retry">
+            <p class="hme-hint">
+              {{ job.error === 'rate_limited' ? 'Apple 暂时限制创建。' : '暂时无法完成。' }}
+              <span>下次重试 <time :datetime="job.nextAttemptAt">{{ new Date(job.nextAttemptAt).toLocaleString('zh-CN') }}</time></span>
+            </p>
+            <AButton size="small" :disabled="poolBusy" @click="cancelConfirmation = job">取消重试</AButton>
+          </div>
           <p v-else-if="job.state === 'failed'" class="hme-hint">已生成的地址仍可使用。可重试剩余部分。</p>
           <AButton v-if="job.state === 'failed' && connectedEmail && status?.available && !status.needsAuth" size="small" :loading="saving"
             @click="submit(mailboxApi.retryHidden)">重试剩余任务</AButton>
@@ -290,15 +378,15 @@ onBeforeUnmount(() => {
           <form class="mail-card hme-pool-claim" @submit.prevent="claimAddress">
             <strong>可使用 {{ status.availableCount }} 个</strong>
             <div class="hme-pool-controls">
-              <AInput v-model:value="purpose" aria-label="用途备注" placeholder="用途备注（可选）" :maxlength="160" :disabled="saving" />
-              <AButton type="primary" class="mail-primary-button" html-type="submit" :loading="saving" :disabled="!status.availableCount && !claimRequestId">随机领取</AButton>
+              <AInput v-model:value="purpose" aria-label="用途备注" placeholder="用途备注（可选）" :maxlength="160" :disabled="poolBusy" />
+              <AButton type="primary" class="mail-primary-button" html-type="submit" :loading="saving" :disabled="paging || (!status.availableCount && !claimRequestId)">随机领取</AButton>
             </div>
             <p v-if="!status.availableCount && !claimRequestId" class="hme-hint">生成地址或纳入旧地址后即可领取。</p>
           </form>
           <div class="hme-list-toolbar">
             <div class="hme-pool-filters">
               <label for="hme-pool-filter">地址记录</label>
-              <select id="hme-pool-filter" :value="poolFilter" :disabled="saving" @change="changePoolFilter">
+              <select id="hme-pool-filter" :value="requestedFilter ?? poolFilter" :disabled="poolBusy" @change="changePoolFilter">
                 <option value="all">全部地址</option>
                 <option value="review">待确认</option>
                 <option value="available">可使用</option>
@@ -308,44 +396,55 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="poolFilter !== 'consumed'" class="hme-review-actions">
               <span v-if="selectingPool" role="status">已选 {{ selectedForPool.size }} 个</span>
-              <AButton v-if="selectingPool" size="small" :disabled="saving || !selectableOnPage.length"
+              <AButton v-if="selectingPool" size="small" :disabled="poolBusy || !selectableOnPage.length"
                 @click="updatePoolSelection(selectableOnPage, !poolPageSelected)">{{ poolPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
-              <AButton v-if="selectingUsed" size="small" type="primary" :disabled="saving || !selectedForPool.size"
+              <AButton v-if="selectingUsed" size="small" type="primary" :disabled="poolBusy || !selectedForPool.size"
                 @click="poolConfirmation = { action: 'mark-used', addresses: [...selectedForPool] }">标记为已使用</AButton>
-              <AButton v-else-if="poolFilter === 'review'" size="small" :disabled="saving || !selectedForPool.size"
+              <AButton v-else-if="poolFilter === 'review'" size="small" :disabled="poolBusy || !selectedForPool.size"
                 @click="poolConfirmation = { action: 'admit', addresses: [...selectedForPool] }">纳入地址池</AButton>
-              <AButton v-if="selectingAvailable" size="small" :disabled="saving || !selectedForPool.size"
-                @click="exportAddresses(false)">导出所选</AButton>
+              <AButton v-if="selectingAvailable" size="small" :disabled="poolBusy || !!pendingExport || !selectedForPool.size"
+                @click="startExport(false)">导出所选</AButton>
               <AButton v-if="!selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
-                :disabled="saving || !status.availableCount" @click="exportAddresses(true)">导出全部可使用</AButton>
-              <AButton size="small" :disabled="saving || (!selectingUsed && !status.total)" @click="toggleUsedSelection">
+                :disabled="poolBusy || !!pendingExport || !status.availableCount" @click="startExport(true)">导出全部可使用</AButton>
+              <AButton v-if="!selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
+                :disabled="poolBusy || !status.availableCount" @click="copyAvailableAddresses">复制所有可用邮箱</AButton>
+              <AButton size="small" :disabled="poolBusy || (!selectingUsed && !status.total)" @click="toggleUsedSelection">
                 {{ selectingUsed ? '结束多选' : '批量标记已使用' }}
               </AButton>
             </div>
           </div>
-          <ul v-if="status.total" ref="addressList" class="mail-card hme-addresses" aria-label="地址记录列表" tabindex="0">
+          <AButton v-if="pendingExport && !saving" size="small" class="hme-export-retry" :disabled="poolBusy"
+            @click="exportAddresses(pendingExport)">重试导出</AButton>
+          <ul v-if="status.total" ref="addressList" class="mail-card hme-addresses" aria-label="地址记录列表" :aria-busy="paging" tabindex="0">
             <li v-for="item in status.addresses" :key="item.address">
-              <div class="hme-address-description">
+              <div class="hme-address-info">
                 <input v-if="canSelect(item)" type="checkbox" :checked="selectedForPool.has(item.address)"
-                  :disabled="saving" :aria-label="`选择 ${item.address}`"
+                  :disabled="poolBusy" :aria-label="`选择 ${item.address}`"
                   @change="updatePoolSelection([item.address], ($event.target as HTMLInputElement).checked)" />
-                <strong>{{ item.address }}</strong>
-                <ATag :color="poolStates[item.poolState].color">{{ poolStates[item.poolState].label }}</ATag>
-                <small v-if="item.claimedAt" class="hme-claim-meta">{{ new Date(item.claimedAt).toLocaleString('zh-CN') }}<template v-if="item.claimNote"> · {{ item.claimNote }}</template></small>
-                <small v-else-if="!mailboxIds.has(item.mailboxId)" class="hme-claim-meta">转发邮箱未接入</small>
-                <small v-if="item.consumedAt" class="hme-claim-meta">
-                  {{ item.consumptionSource === 'manual' ? '手动标记于' : item.consumptionSource === 'sheerid' ? 'SheerID 来信于' : '收信于' }}
-                  {{ new Date(item.consumedAt).toLocaleString('zh-CN') }}
-                </small>
+                <div class="hme-address-description">
+                  <div class="hme-address-title">
+                    <strong>{{ item.address }}</strong>
+                    <ATag :color="poolStates[item.poolState].color">{{ poolStates[item.poolState].label }}</ATag>
+                  </div>
+                  <small v-if="item.claimedAt" class="hme-claim-meta"><time :datetime="item.claimedAt">{{ new Date(item.claimedAt).toLocaleString('zh-CN') }}</time><template v-if="item.claimNote"> · {{ item.claimNote }}</template></small>
+                  <small v-else-if="!mailboxIds.has(item.mailboxId)" class="hme-claim-meta">转发邮箱未接入</small>
+                  <small v-if="item.consumedAt" class="hme-claim-meta">
+                    {{ item.consumptionSource === 'manual' ? '手动标记于' : item.consumptionSource === 'sheerid' ? 'SheerID 来信于' : '收信于' }}
+                    <time :datetime="item.consumedAt">{{ new Date(item.consumedAt).toLocaleString('zh-CN') }}</time>
+                  </small>
+                </div>
               </div>
               <div class="hme-view-actions">
-                <AButton v-if="item.claimedAt || item.poolState === 'consumed'" size="small" @click="copy(item.address)">复制</AButton>
-                <AButton v-if="mailboxIds.has(item.mailboxId)" size="small" @click="openInbox(item)">查看来信</AButton>
+                <AButton v-if="item.claimedAt || item.poolState === 'consumed'" size="small" :disabled="paging" @click="copy(item.address)">复制</AButton>
+                <AButton v-if="mailboxIds.has(item.mailboxId)" size="small" :disabled="paging" @click="openInbox(item)">查看来信</AButton>
               </div>
             </li>
           </ul>
           <p v-else class="mail-card hme-empty">暂无符合条件的地址。</p>
-          <AppPagination v-if="pages > 1" class="hme-page" :page="page" :pages="pages" :disabled="saving" show-page-summary @update:page="refresh" />
+          <footer class="hme-pool-footer">
+            <AppPagination v-if="pages > 1" class="hme-page" :page="page" :pages="pages" :disabled="poolBusy" show-page-summary
+              show-less-items @update:page="refresh($event, poolFilter, true)" />
+          </footer>
         </section>
         <AAlert v-if="status && view === 'generate' && !status.available" type="info" message="当前工作台尚未启用 iCloud 地址生成。" show-icon />
         <template v-if="view === 'generate' && status?.available">
@@ -399,7 +498,12 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </AppDialog>
-  <ConfirmDialog v-if="poolConfirmation?.action === 'admit'" title="纳入地址池" confirm-label="确认纳入"
+  <MailboxHmeCopyDialog v-if="copiedAddresses" :addresses="copiedAddresses.addresses"
+    :clipboard-written="copiedAddresses.clipboardWritten" @close="copiedAddresses = undefined" @changed="refresh()" />
+  <ConfirmDialog v-if="cancelConfirmation" title="取消批量生成重试" confirm-label="确认取消重试"
+    :message="`取消后将结束这批剩余的 ${cancelConfirmation.requestedCount - cancelConfirmation.completedCount} 个地址生成任务，已入池的地址会保留。`"
+    @answer="confirmCancelRetry" />
+  <ConfirmDialog v-else-if="poolConfirmation?.action === 'admit'" title="纳入地址池" confirm-label="确认纳入"
     :message="`请确认这 ${poolConfirmation.addresses.length} 个旧地址从未使用过。纳入后，随机领取可以分配这些地址。`"
     @answer="confirmPoolAction" />
   <ConfirmDialog v-else-if="poolConfirmation" title="标记为已使用" confirm-label="确认标记"
@@ -410,23 +514,54 @@ onBeforeUnmount(() => {
 <style scoped src="./mailbox-account-dialog.css"></style>
 <style scoped>
 .hme-form, .hme-status { display: grid; gap: 10px; }
-.hme-dialog { max-height: min(740px, calc(100dvh - 24px)); color: var(--mail-ink); border-radius: var(--mail-card-radius); }
+.hme-dialog {
+  --hme-dialog-height: min(740px, calc(100dvh - 24px));
+  --hme-content-fade: 160ms;
+  block-size: var(--hme-dialog-height);
+  max-block-size: var(--hme-dialog-height);
+  color: var(--mail-ink);
+  border-radius: var(--mail-card-radius);
+}
+:global(.hme-modal-fade-enter) { transition: opacity 200ms ease-out; }
+:global(.hme-modal-fade-enter-start) { opacity: 0; }
+:global(.hme-modal-fade-leave-active) { opacity: 0; transition: opacity 150ms ease-in; }
+:global(.hme-modal-fade-leave) { opacity: 1; }
 .hme-header { padding-block: 10px; border-color: var(--mail-border); background: var(--mail-account-heading); }
 .hme-header h2 { flex: 1; font-size: 17px; }
 .hme-header .mail-account-icon { flex-basis: 32px; height: 32px; border-radius: 8px; color: var(--mail-violet); background: var(--mail-violet-tint); }
 .hme-header > button { display: grid; place-items: center; color: var(--mail-muted); }
 .hme-header > button:hover { color: var(--mail-blue-hover); background: var(--mail-blue-tint); }
-.hme-content { flex: 1 1 auto; gap: 10px; padding-block: 12px; background: var(--mail-page-background); }
-.hme-navigation { display: flex; flex-shrink: 0; gap: 6px; border-bottom: 1px solid var(--mail-border); padding: 6px 24px; }
+.hme-content {
+  flex: 1 1 0;
+  gap: 10px;
+  padding-block: 12px;
+  background: var(--mail-page-background);
+  animation: hme-content-in var(--hme-content-fade) ease-out;
+}
+.hme-content-pool { display: flex; flex-direction: column; }
+.hme-navigation { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--mail-border); padding: 6px 24px; }
 .hme-navigation button:is([aria-pressed='true'], :hover) { color: var(--mail-violet); background: var(--mail-violet-tint); font-weight: 600; }
-.hme-connection, .hme-addresses li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.hme-connection strong, .hme-addresses span { overflow-wrap: anywhere; }
+.hme-connection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.hme-connection strong { overflow-wrap: anywhere; }
 .hme-generate-fields { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 12px; }
 .hme-hint { margin: 0; color: var(--mail-muted); font-size: 13px; }
-.hme-status { padding: 10px 12px; }
+.hme-status { flex-shrink: 0; padding: 10px 12px; }
 .hme-job-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.hme-job-summary :deep(.ant-tag) { margin-inline-end: 0; }
+.hme-job-retry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.hme-job-retry span { display: inline-block; }
 .hme-status .ant-btn { justify-self: start; }
-.hme-pool { display: grid; gap: 8px; min-width: 0; }
+.hme-pool {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  gap: 8px;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.hme-pool-claim, .hme-list-toolbar, .hme-pool-footer { flex-shrink: 0; }
+.hme-export-retry { flex-shrink: 0; align-self: flex-start; }
+.hme-addresses, .hme-empty { flex: 1 1 0; min-block-size: 64px; }
 .hme-pool-claim { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 16px; padding: 10px 12px; border-color: var(--mail-code-border); background: var(--mail-code-background); }
 .hme-pool-claim > strong { color: var(--mail-code-ink); font-size: 15px; }
 .hme-pool-claim > p { grid-column: 1 / -1; }
@@ -437,32 +572,49 @@ onBeforeUnmount(() => {
 .hme-pool-filters label { font-weight: 600; }
 .hme-pool-filters select { min-height: 32px; padding: 0 7px; border: 1px solid var(--mail-border); border-radius: 7px; background: #fff; color: var(--mail-ink); font: inherit; }
 .hme-review-actions > span { color: var(--mail-muted); }
-.hme-addresses { max-block-size: min(380px, 48dvh); list-style: none; padding: 0; margin: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
-.hme-addresses li { padding: 7px 10px; }
+.hme-addresses { list-style: none; padding: 0; margin: 0; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.hme-addresses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 42px;
+  padding: 7px 10px;
+  animation: hme-content-in var(--hme-content-fade) ease-out;
+}
+.hme-addresses[aria-busy='true'] { cursor: progress; }
 .hme-addresses li + li { border-top: 1px solid var(--mail-border); }
 .hme-addresses li:hover { background: var(--mail-row-hover); }
 .hme-addresses :deep(.ant-tag-success) { border-color: transparent; background: var(--mail-green-tint); color: var(--mail-green); }
 .hme-addresses :deep(.ant-tag-purple) { border-color: transparent; background: var(--mail-violet-tint); color: var(--mail-violet); }
 .hme-addresses :deep(.ant-tag-blue) { border-color: transparent; background: var(--mail-blue-tint); color: var(--mail-blue-hover); }
-.hme-address-description { display: flex; flex: 1 1 230px; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
-.hme-address-description strong { overflow-wrap: anywhere; }
-.hme-claim-meta { color: var(--mail-muted); overflow-wrap: anywhere; }
-.hme-empty { margin: 0; padding: 18px 12px; text-align: center; color: var(--mail-muted); }
-.hme-page { justify-self: end; }
+.hme-address-info { display: flex; align-items: flex-start; gap: 8px; min-inline-size: 0; }
+.hme-address-info input { flex: none; margin: 4px 0 0; }
+.hme-address-description { display: grid; gap: 3px; min-inline-size: 0; }
+.hme-address-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-inline-size: 0; }
+.hme-address-title strong { min-inline-size: 0; overflow-wrap: anywhere; }
+.hme-address-title :deep(.ant-tag) { margin-inline-end: 0; }
+.hme-claim-meta { color: var(--mail-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.hme-empty { display: grid; place-items: center; margin: 0; padding: 18px 12px; text-align: center; color: var(--mail-muted); }
+.hme-pool-footer { display: flex; justify-content: flex-end; min-block-size: 32px; }
 
-@media (min-width: 761px) {
-  .hme-dialog-pool { min-height: min(520px, calc(100dvh - 24px)); }
-  .hme-empty { display: grid; place-items: center; min-block-size: 120px; }
-}
-
-@media (max-width: 760px) {
-  .hme-addresses { max-block-size: min(300px, 37dvh); }
+@keyframes hme-content-in {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
 }
 
 @media (max-width: 560px) {
   .hme-navigation { padding-inline: 16px; }
   .hme-pool-claim { grid-template-columns: minmax(0, 1fr); }
-  .hme-address-description { flex-basis: 100%; }
-  .hme-view-actions { margin-inline-start: auto; }
+  .hme-addresses li { grid-template-columns: minmax(0, 1fr); }
+  .hme-view-actions { justify-content: flex-end; }
+  .hme-page :deep(.ant-pagination-item),
+  .hme-page :deep(.ant-pagination-jump-prev),
+  .hme-page :deep(.ant-pagination-jump-next) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(.hme-modal-fade-enter), :global(.hme-modal-fade-leave-active) { transition: none; }
+  .hme-content, .hme-addresses li { animation: none; }
 }
 </style>

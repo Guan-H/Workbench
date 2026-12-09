@@ -12,7 +12,7 @@ import MailboxHmeDialog from './MailboxHmeDialog.vue'
 import MailboxHiddenRecipient from './MailboxHiddenRecipient.vue'
 import MailboxMessageDialog from './MailboxMessageDialog.vue'
 import MailboxProviderIcon from './MailboxProviderIcon.vue'
-import { mailboxApi, mailboxError, mailFolderLabel, providers, type MailboxAccount, type MailboxStatus, type MailHistory, type MailProvider, type MailSummary } from './mailbox-api'
+import { mailboxApi, mailboxError, mailFolderLabel, providers, type HiddenMailExportRequest, type MailboxAccount, type MailboxStatus, type MailHistory, type MailProvider, type MailSummary } from './mailbox-api'
 import './mailbox-theme.css'
 
 const errors: Record<string, string> = {
@@ -59,6 +59,7 @@ const accountBusy = ref<string>()
 const accountDialog = ref<{ account?: MailboxAccount }>()
 const batchAccountDialog = ref(false)
 const hiddenMailDialog = ref(false)
+const pendingHiddenExport = ref<HiddenMailExportRequest>()
 const knownHiddenAddresses = ref(new Set<string>())
 const deleting = ref<{ account: MailboxAccount; deleteHistory: boolean }>()
 const clearing = ref<MailboxAccount>()
@@ -833,7 +834,8 @@ function playTone() {
     <MailboxAccountDialog v-if="accountDialog" :account="accountDialog.account" @close="accountDialog = undefined" @saved="accountSaved" />
     <MailboxBatchAccountDialog v-if="batchAccountDialog" :accounts="status?.accounts ?? []"
       @close="batchAccountDialog = false" @finished="load(true)" />
-    <MailboxHmeDialog v-if="hiddenMailDialog" :accounts="status?.accounts ?? []" @close="hiddenMailDialog = false" />
+    <MailboxHmeDialog v-if="hiddenMailDialog" v-model:pending-export="pendingHiddenExport"
+      :accounts="status?.accounts ?? []" @close="hiddenMailDialog = false" />
     <MailboxMessageDialog v-if="message" :key="message.id" :message="message" :format-time="formatTime"
       @close="closeMail" @copy="copy" />
     <ConfirmDialog v-if="deleting" title="移除邮箱账号" confirm-label="移除"

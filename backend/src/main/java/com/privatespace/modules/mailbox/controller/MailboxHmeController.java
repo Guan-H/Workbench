@@ -3,8 +3,10 @@ package com.privatespace.modules.mailbox.controller;
 import com.privatespace.modules.auth.service.AuthService;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AddedToPool;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddressPage;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ExportAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.MarkedUsed;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.PoolAddressesRequest;
@@ -19,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,6 +33,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/mailbox/hide-my-email")
@@ -47,6 +51,31 @@ public class MailboxHmeController {
                          @RequestParam(defaultValue = "all") String filter, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
         return hme.status(owner(principal), page, filter);
+    }
+
+    @GetMapping("/apple-addresses")
+    public AppleAddressPage appleAddresses(Principal principal, @RequestParam(defaultValue = "1") int page,
+                                            @RequestParam(defaultValue = "all") String filter, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return hme.appleAddresses(owner(principal), page, filter);
+    }
+
+    @PostMapping("/apple-addresses/sync")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void syncAppleAddresses(Principal principal) {
+        hme.syncAppleAddresses(owner(principal));
+    }
+
+    @PostMapping("/apple-addresses/{id}/deactivate")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deactivateAppleAddress(Principal principal, @PathVariable String id) {
+        hme.changeAppleAddress(owner(principal), id, false);
+    }
+
+    @PostMapping("/apple-addresses/{id}/delete")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteAppleAddress(Principal principal, @PathVariable String id) {
+        hme.changeAppleAddress(owner(principal), id, true);
     }
 
     @PostMapping("/pool/claim")
@@ -75,6 +104,16 @@ public class MailboxHmeController {
         return addressFile(hme.exportAvailable(owner(principal), request.addresses()));
     }
 
+    @PostMapping("/pool/export-and-mark")
+    public ResponseEntity<String> exportAndMark(Principal principal, @Valid @RequestBody ExportAddressesRequest request) {
+        return addressFile(hme.exportAndMarkUsed(owner(principal), request));
+    }
+
+    @PostMapping("/pool/available/mark-used")
+    public MarkedUsed markAvailableUsed(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
+        return new MarkedUsed(hme.markAvailableUsed(owner(principal), request));
+    }
+
     @PutMapping("/connection")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void connect(Principal principal, @Valid @RequestBody ConnectRequest request) {
@@ -93,12 +132,22 @@ public class MailboxHmeController {
         hme.retry(owner(principal));
     }
 
+    @PostMapping("/jobs/{id}/cancel-retry")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void cancelRetry(Principal principal, @PathVariable UUID id) {
+        hme.cancelRetry(owner(principal), id);
+    }
+
     private static ResponseEntity<String> addressFile(List<String> addresses) {
+        return addressFile(addresses.isEmpty() ? "" : String.join("\n", addresses) + "\n");
+    }
+
+    private static ResponseEntity<String> addressFile(String contents) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .contentType(new MediaType("text", "plain", StandardCharsets.UTF_8))
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename("icloud-available-addresses.txt").build().toString())
-                .body(addresses.isEmpty() ? "" : String.join("\n", addresses) + "\n");
+                .body(contents);
     }
 
     private int owner(Principal principal) {

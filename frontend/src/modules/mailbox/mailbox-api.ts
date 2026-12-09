@@ -70,7 +70,7 @@ export interface HiddenMailAddress {
   address: string
   mailboxId: string
   createdAt: string
-  poolState: 'review' | 'available' | 'claimed' | 'consumed'
+  poolState: 'review' | 'available' | 'claimed' | 'consumed' | 'unavailable'
   claimedAt: string | null
   claimNote: string | null
   consumedAt: string | null
@@ -78,6 +78,29 @@ export interface HiddenMailAddress {
 }
 
 export type HiddenMailPoolFilter = 'all' | 'review' | 'available' | 'awaiting' | 'consumed'
+export type HiddenMailExportRequest = { requestId: string; addresses?: string[] }
+
+export type AppleAddressState = 'active' | 'inactive' | 'deleted' | 'unknown'
+export type AppleAddressFilter = 'all' | AppleAddressState
+export type AppleAddressAction = 'deactivate' | 'delete'
+
+export interface AppleAddress {
+  id: string
+  address: string
+  label: string
+  note: string
+  forwardTo: string
+  createdAt: number | null
+  state: AppleAddressState
+  poolUsed: boolean
+}
+
+export interface AppleAddressPage {
+  items: AppleAddress[]
+  page: number
+  total: number
+  pageSize: number
+}
 
 export interface HiddenMailStatus {
   available: boolean
@@ -89,7 +112,7 @@ export interface HiddenMailStatus {
     label: string
     requestedCount: number
     completedCount: number
-    state: 'queued' | 'waiting' | 'auth_required' | 'complete' | 'failed'
+    state: 'queued' | 'waiting' | 'auth_required' | 'complete' | 'failed' | 'cancelled'
     error: string | null
     nextAttemptAt: string
   } | null
@@ -114,6 +137,7 @@ export function mailFolderLabel(source: FolderSource, path: string) {
 
 const accountPath = (id: string) => `/mailbox/accounts/${encodeURIComponent(id)}`
 const messagePath = (id: string) => `/mailbox/messages/${encodeURIComponent(id)}`
+const appleAddressesPath = '/mailbox/hide-my-email/apple-addresses'
 function query(accountId: string, recipient: string) {
   const params = new URLSearchParams()
   if (accountId) params.set('accountId', accountId)
@@ -130,13 +154,22 @@ export const mailboxApi = {
     api<{ added: number }>('/mailbox/hide-my-email/pool/admit', { method: 'POST', body: JSON.stringify({ addresses }) }),
   markHiddenAddressesUsed: (addresses: string[]) =>
     api<{ marked: number }>('/mailbox/hide-my-email/pool/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
-  exportHiddenAvailable: (addresses?: string[]) => apiResponse('/mailbox/hide-my-email/pool/export',
-    addresses === undefined ? {} : { method: 'POST', body: JSON.stringify({ addresses }) }),
+  copyHiddenAvailable: () => apiResponse('/mailbox/hide-my-email/pool/export'),
+  markCopiedHiddenAddressesUsed: (addresses: string[]) =>
+    api<{ marked: number }>('/mailbox/hide-my-email/pool/available/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  exportHiddenAvailable: (request: HiddenMailExportRequest) =>
+    apiResponse('/mailbox/hide-my-email/pool/export-and-mark', { method: 'POST', body: JSON.stringify(request) }),
   connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string }) =>
     apiResponse('/mailbox/hide-my-email/connection', { method: 'PUT', body: JSON.stringify(body) }),
   generateHidden: (body: { label: string; count: number }) =>
     apiResponse('/mailbox/hide-my-email/jobs', { method: 'POST', body: JSON.stringify(body) }),
   retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
+  cancelHiddenRetry: (id: string) => apiResponse(`/mailbox/hide-my-email/jobs/${encodeURIComponent(id)}/cancel-retry`, { method: 'POST' }),
+  appleAddresses: (page: number, filter: AppleAddressFilter, signal: AbortSignal) =>
+    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter })}`, { signal }),
+  syncAppleAddresses: () => apiResponse(`${appleAddressesPath}/sync`, { method: 'POST' }),
+  changeAppleAddress: (id: string, action: AppleAddressAction) =>
+    apiResponse(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
   status: (accountId: string, recipient: string, signal: AbortSignal) =>
     api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
   history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal, pageSize?: number) => {

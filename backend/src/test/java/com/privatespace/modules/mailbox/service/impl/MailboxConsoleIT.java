@@ -4,7 +4,9 @@ import com.icegreen.greenmail.user.GreenMailUser;
 import com.icegreen.greenmail.util.DummySSLServerSocketFactory;
 import com.icegreen.greenmail.util.GreenMail;
 import com.icegreen.greenmail.util.ServerSetup;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddress;
 import com.privatespace.modules.mailbox.entity.MailboxHmeConnection;
+import com.privatespace.modules.mailbox.mapper.MailboxHmeAppleMapper;
 import com.privatespace.modules.mailbox.mapper.MailboxHmeMapper;
 import db.migration.V53__backfill_sheerid_alias_usage;
 import jakarta.mail.Folder;
@@ -88,6 +90,8 @@ class MailboxConsoleIT {
     ObjectMapper json;
     @Autowired
     MailboxHmeMapper hme;
+    @Autowired
+    MailboxHmeAppleMapper appleDirectory;
     @Autowired
     TransactionTemplate transactions;
 
@@ -315,6 +319,10 @@ class MailboxConsoleIT {
         verifyAliasPool(alphaId);
         byte[] credential = new MailCredentialCipher(HME_KEY).encrypt(1, alphaId, "icloud-hme", "123", "fixture=unreachable");
         hme.saveConnection(new MailboxHmeConnection(1, alphaId, "global", "123", "68", credential, false));
+        appleDirectory.save(1, "123", new AppleAddress("directory-active", "directory-active@icloud.com", "测试启用地址", "",
+                FIRST, 1796651656036L, "active", false));
+        appleDirectory.save(1, "123", new AppleAddress("directory-inactive", "directory-inactive@icloud.com", "测试停用地址", "",
+                FIRST, 1796651656035L, "inactive", false));
         boolean browserEnabled = "1".equals(System.getenv("IT_MAILBOX_BROWSER"));
         if (browserEnabled) {
             for (int index = 1; index <= 16; index++) {
@@ -346,7 +354,35 @@ class MailboxConsoleIT {
         verifyAliasConsumption();
         verifyAliasBatchProgress();
         verifySheerIdAliasUsage();
+        verifyAppleDirectory(alphaId);
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
+    }
+
+    private void verifyAppleDirectory(String mailboxId) {
+        String root = "/mailbox/hide-my-email";
+        String directory = root + "/apple-addresses";
+        var active = require("GET", directory + "?filter=active", null, 200).path("items");
+        assertThat(active.size()).isOne();
+        assertThat(active.get(0).path("id").asString()).isEqualTo("directory-active");
+        assertThat(active.get(0).path("createdAt").asLong()).isEqualTo(1796651656036L);
+        require("GET", directory + "?filter=unexpected", null, 400);
+        require("POST", directory + "/directory-active/delete", null, 409);
+        require("POST", directory + "/directory-inactive/deactivate", null, 409);
+        require("POST", directory + "/missing/delete", null, 409);
+        require("POST", directory + "/sync", null, 502);
+        assertThat(require("GET", directory, null, 200).path("total").asInt()).isEqualTo(2);
+
+        String address = "directory-active@icloud.com";
+        registerFixtureAlias(mailboxId, address, true);
+        int available = require("GET", root, null, 200).path("availableCount").asInt();
+        assertThat(hme.availableAddresses(1, List.of(address))).containsExactly(address);
+        require("POST", directory + "/directory-active/deactivate", null, 502);
+        assertThat(require("GET", directory + "?filter=unknown", null, 200).path("items").get(0).path("address").asString())
+                .isEqualTo(address);
+        assertThat(hme.availableAddresses(1, List.of(address))).isEmpty();
+        assertThat(hme.addressJob(1, address)).isNotNull();
+        assertThat(require("GET", root, null, 200).path("availableCount").asInt()).isEqualTo(available - 1);
+        System.out.println("PASS: persisted Apple directory, state validation, and safe handling of an unavailable upstream.");
     }
 
     private void verifyAliasPool(String mailboxId) throws Exception {
@@ -522,22 +558,37 @@ class MailboxConsoleIT {
                 assertThat(value).startsWith("attachment").contains("icloud-available-addresses.txt"));
         assertThat(all.body().lines().toList()).hasSize(availableCount)
                 .containsAll(available).doesNotContain(newAlias, historyAlias, manualAlias, sentAlias);
-        var exportSelection = Map.of("addresses", List.of(available.get(0), manualAlias, available.get(15), available.get(0)));
-        var selectedExport = call("POST", export, exportSelection);
+        String exportAndMark = pool + "/pool/export-and-mark";
+        String requestId = UUID.randomUUID().toString();
+        var exportSelection = Map.of("requestId", requestId,
+                "addresses", List.of(available.get(0), manualAlias, available.get(15), available.get(0)));
+        var selectedExport = call("POST", exportAndMark, exportSelection);
         assertThat(selectedExport.statusCode()).isEqualTo(200);
         assertThat(selectedExport.body().lines().toList()).containsExactlyInAnyOrder(available.get(0), available.get(15));
-        assertThat(call("POST", export, Map.of("addresses", List.of())).statusCode()).isEqualTo(400);
-        assertThat(hme.countAvailable(1)).isEqualTo(availableCount);
-        System.out.println("PASS: full and selected TXT exports, server-side eligibility checks, and unchanged claim availability.");
+        assertThat(hme.countAvailable(1)).isEqualTo(availableCount - 2);
+        assertThat(call("POST", exportAndMark, exportSelection).body()).isEqualTo(selectedExport.body());
+        require("POST", exportAndMark, Map.of("requestId", requestId), 409);
+        require("POST", exportAndMark, Map.of("requestId", UUID.randomUUID().toString(), "addresses", List.of()), 400);
+
+        String markCopied = pool + "/pool/available/mark-used";
+        var copySelection = Map.of("addresses", List.of(available.get(2), available.get(0), manualAlias));
+        assertThat(require("POST", markCopied, copySelection, 200).path("marked").asInt()).isOne();
+        assertThat(require("POST", markCopied, copySelection, 200).path("marked").asInt()).isZero();
+        assertThat(hme.countAvailable(1)).isEqualTo(availableCount - 3);
+
+        String remaining = call("GET", export, null).body();
+        var allExport = call("POST", exportAndMark, Map.of("requestId", UUID.randomUUID().toString()));
+        assertThat(allExport.statusCode()).isEqualTo(200);
+        assertThat(allExport.body()).isEqualTo(remaining);
+        assertThat(hme.countAvailable(1)).isZero();
+        System.out.println("PASS: read-only address copy, confirmed copy marking, atomic full/selected TXT export, and replay of exported receipts.");
     }
 
     private void verifyAliasBatchProgress() {
         String root = "/mailbox/hide-my-email";
         String label = "批量生成验收";
         require("POST", root + "/jobs", Map.of("label", label, "count", 51), 400);
-        if (!"1".equals(System.getenv("IT_MAILBOX_BROWSER"))) {
-            require("POST", root + "/jobs", Map.of("label", label, "count", 50), 202);
-        }
+        require("POST", root + "/jobs", Map.of("label", label, "count", 50), 202);
         String id = jdbc.queryForObject("SELECT id FROM mailbox_hme_job WHERE label = ? AND requested_count = 50", String.class, label);
         String token = UUID.randomUUID().toString();
         String lease = "UPDATE mailbox_hme_job SET created_at=UTC_TIMESTAMP(6), lease_token=?, lease_until=UTC_TIMESTAMP(6)+INTERVAL 90 SECOND WHERE id=?";
@@ -565,7 +616,24 @@ class MailboxConsoleIT {
         assertThat(progress.path("latestJob").path("completedCount").asInt()).isOne();
         assertThat(progress.path("availableCount").asInt()).isEqualTo(availableBeforeSave + 1);
         assertThat(hme.latest(1).rateLimitDelaySeconds()).isZero();
-        System.out.println("PASS: 50-address queue, persisted rate-limit schedule, and immediate pool admission on saved address.");
+
+        String cancel = root + "/jobs/" + id + "/cancel-retry";
+        assertThat(jdbc.update(lease, token, id)).isOne();
+        hme.deferRateLimited(id, token, 120);
+        require("POST", root + "/jobs/" + UUID.randomUUID() + "/cancel-retry", null, 409);
+        assertThat(jdbc.update(lease, token, id)).isOne();
+        require("POST", cancel, null, 409);
+        hme.deferRateLimited(id, token, 120);
+        require("POST", cancel, null, 204);
+        require("POST", root + "/jobs/retry", null, 409);
+        var cancelled = require("GET", root, null, 200);
+        assertThat(cancelled.path("latestJob").path("state").asString()).isEqualTo("cancelled");
+        assertThat(cancelled.path("latestJob").path("completedCount").asInt()).isOne();
+        assertThat(hme.addressJob(1, alias)).isEqualTo(id);
+        assertThat(cancelled.path("availableCount").asInt()).isEqualTo(availableBeforeSave + 1);
+        jdbc.update("UPDATE mailbox_hme_job SET next_attempt_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE id = ?", id);
+        assertThat(hme.claim(id, token)).isZero();
+        System.out.println("PASS: 50-address queue, persisted rate-limit schedule, cancellation, and retention of saved addresses.");
     }
 
     private void verifyLocalMailboxOperations() throws Exception {
@@ -844,6 +912,7 @@ class MailboxConsoleIT {
         Path report = storage.resolve("mailbox-browser.log");
         Path arrivalTrigger = storage.resolve("browser-mail-arrival");
         Path aliasReceiptTrigger = storage.resolve("browser-mail-arrival-alias-receipt");
+        Path batchLimitTrigger = storage.resolve("browser-mail-arrival-batch-limit");
         var browser = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).redirectOutput(report.toFile());
         browser.environment().putAll(Map.of("MAILBOX_TEST_API_PORT", Integer.toString(apiPort),
                 "MAILBOX_TEST_SITE_PORT", Integer.toString(webPort), "MAILBOX_TEST_WEB_PASSWORD", WEB_PASSWORD,
@@ -852,6 +921,7 @@ class MailboxConsoleIT {
         Process process = browser.start();
         boolean sent = false;
         boolean aliasReceiptSent = false;
+        boolean batchLimitSet = false;
         long deadline = System.nanoTime() + Duration.ofSeconds(90).toNanos();
         try {
             while (!process.waitFor(200, TimeUnit.MILLISECONDS)) {
@@ -875,6 +945,13 @@ class MailboxConsoleIT {
                         aliasReceiptSent = true;
                     }
                 }
+                if (!batchLimitSet && Files.exists(batchLimitTrigger)) {
+                    String id = jdbc.queryForObject("SELECT id FROM mailbox_hme_job WHERE label = ?", String.class, "取消重试验收");
+                    String token = UUID.randomUUID().toString();
+                    assertThat(jdbc.update("UPDATE mailbox_hme_job SET lease_token = ? WHERE id = ?", token, id)).isOne();
+                    hme.deferRateLimited(id, token, 120);
+                    batchLimitSet = true;
+                }
                 if (System.nanoTime() >= deadline) throw new IllegalStateException("Mailbox browser check timed out");
             }
         } finally {
@@ -884,6 +961,7 @@ class MailboxConsoleIT {
         assertThat(process.exitValue()).as("Browser output: %s", output).isZero();
         assertThat(sent).isTrue();
         assertThat(aliasReceiptSent).isTrue();
+        assertThat(batchLimitSet).isTrue();
         System.out.print(output);
     }
 
