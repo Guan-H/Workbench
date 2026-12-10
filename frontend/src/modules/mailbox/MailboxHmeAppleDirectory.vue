@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Alert as AAlert, Button as AButton, Tag as ATag } from 'ant-design-vue'
+import { Alert as AAlert, Button as AButton, InputSearch as AInputSearch, Tag as ATag } from 'ant-design-vue'
 import { RefreshCw } from 'lucide-vue-next'
 import { ApiError } from '../../shared/api/client'
 import AppPagination from '../../shared/AppPagination.vue'
@@ -15,15 +15,16 @@ const emit = defineEmits<{ changed: []; authorize: [] }>()
 
 type BatchSelection = { action: AppleAddressAction; addresses: AppleAddress[] }
 type BatchResult = { address: string; state: 'success' | 'failed' | 'skipped'; text: string }
-type DirectoryFilter = { state: AppleAddressFilter; poolUsedOnly: boolean }
+type DirectoryFilter = { state: AppleAddressFilter; poolUsedOnly: boolean; search: string }
 
 const stateLabels: Record<AppleAddressState, string> = {
   active: '启用中', inactive: '已停用', deleted: '已删除', unknown: '待核实',
 }
 const actionLabels: Record<AppleAddressAction, string> = { deactivate: '停用', delete: '永久删除' }
 const requestPage = ref<AppleAddressPage>()
-const filter = ref<DirectoryFilter>({ state: 'all', poolUsedOnly: false })
+const filter = ref<DirectoryFilter>({ state: 'all', poolUsedOnly: false, search: '' })
 const filterInput = ref({ ...filter.value })
+const searchInput = ref('')
 const selected = ref(new Map<string, AppleAddress>())
 const list = ref<HTMLElement>()
 const loading = ref(false)
@@ -55,9 +56,10 @@ async function load(target = page.value, nextFilter = filter.value) {
   controller = current
   loading.value = true
   try {
-    const response = await mailboxApi.appleAddresses(target, nextFilter.state, nextFilter.poolUsedOnly, current.signal)
+    const response = await mailboxApi.appleAddresses(target, nextFilter.state, nextFilter.poolUsedOnly, nextFilter.search, current.signal)
     if (!active || current.signal.aborted) return
-    if (nextFilter.state !== filter.value.state || nextFilter.poolUsedOnly !== filter.value.poolUsedOnly) selected.value.clear()
+    if (nextFilter.state !== filter.value.state || nextFilter.poolUsedOnly !== filter.value.poolUsedOnly
+      || nextFilter.search !== filter.value.search) selected.value.clear()
     filter.value = nextFilter
     filterInput.value = { ...nextFilter }
     requestPage.value = response
@@ -75,9 +77,13 @@ async function load(target = page.value, nextFilter = filter.value) {
   }
 }
 
-function changeFilters() {
+function applyFilters(search = filter.value.search) {
   error.value = ''
-  void load(1, { ...filterInput.value })
+  void load(1, { ...filterInput.value, search })
+}
+
+function searchAddresses(value = '') {
+  applyFilters(value.trim())
 }
 
 function changePage(next: number) {
@@ -171,17 +177,20 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="apple-directory" aria-label="Apple 地址列表">
+    <AInputSearch v-model:value="searchInput" class="hme-address-search" aria-label="搜索 Apple 邮箱地址"
+      placeholder="输入邮箱地址或片段" enter-button="搜索" :maxlength="254" allow-clear :loading="loading" :disabled="syncing || !!batch"
+      @search="searchAddresses" />
     <div class="apple-directory-toolbar">
       <div class="apple-directory-filters">
         <div class="apple-directory-filter">
           <label for="apple-address-state">Apple 状态</label>
-          <select id="apple-address-state" v-model="filterInput.state" :disabled="busy" @change="changeFilters">
+          <select id="apple-address-state" v-model="filterInput.state" :disabled="busy" @change="applyFilters()">
             <option value="all">全部状态</option>
             <option v-for="(label, state) in stateLabels" :key="state" :value="state">{{ label }}</option>
           </select>
         </div>
         <label class="apple-directory-used-filter">
-          <input v-model="filterInput.poolUsedOnly" type="checkbox" :disabled="busy" @change="changeFilters" />
+          <input v-model="filterInput.poolUsedOnly" type="checkbox" :disabled="busy" @change="applyFilters()" />
           仅看工作台已使用
         </label>
       </div>
@@ -246,7 +255,8 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <p v-else class="apple-directory-empty apple-directory-muted" role="status">
-        {{ loading || syncing ? '正在读取 Apple 地址…' : filter.state === 'all' && !filter.poolUsedOnly ? '暂无地址记录。点击「同步 Apple 地址」读取 Apple 列表。' : '暂无符合筛选条件的地址。' }}
+        {{ loading || syncing ? '正在读取 Apple 地址…' : filter.search ? '没有找到匹配的地址，请更换关键词或清空搜索。'
+          : filter.state === 'all' && !filter.poolUsedOnly ? '暂无地址记录。点击「同步 Apple 地址」读取 Apple 列表。' : '暂无符合筛选条件的地址。' }}
       </p>
     </div>
     <footer class="apple-directory-footer">

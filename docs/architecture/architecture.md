@@ -1885,6 +1885,8 @@ V54 新增 `mailbox_hme_apple_address`，以工作台账号、Apple 账号和 `a
 
 Apple 地址列表接受可选 `poolUsedOnly` 查询参数，默认 `false`。为 `true` 时，列表和总数只计入同一工作台账号下地址匹配且已记录 `consumed_at` 的条目。该参数可叠加 Apple `filter`，数据库先筛选再分页。响应 `poolUsed` 继续表示工作台使用记录，Apple `state` 继续决定可执行的操作。
 
+`GET /api/v1/mailbox/hide-my-email` 和 `/api/v1/mailbox/hide-my-email/apple-addresses` 接受可选 `q`。服务端去除前后空白，限制为 254 字符，按邮箱地址做不区分大小写的字面子串匹配，并在分页前应用登录账户范围、状态筛选和搜索条件。`total` 是匹配数，地址池的 `availableCount` 仍是全部可领取地址数。
+
 V52 为 `mailbox_hme_address` 增加 `consumption_source`，响应通过 `consumptionSource` 表示 `sheerid`、`manual` 或 `null`。V53 在升级时按拥有者、绑定邮箱及精确收件地址匹配已保存的邮件，解析 `From` 发件地址的 `sheerid.com` 域名或其子域。收件箱和垃圾邮件使用收件地址索引，其他文件夹从原文重读投递标头。V53 使用最早匹配邮件的时间，保留已有使用记录。日常监听和补收在入库事务中应用同一匹配规则。`POST /api/v1/mailbox/hide-my-email/pool/mark-used` 接收 `{ addresses: string[] }`，最多 1000 个地址，按登录用户一次更新，响应 `{ marked: number }`。重复提交保留原来源和时间，随机领取和纳入地址池的条件更新均排除已使用地址。
 
 `GET /api/v1/mailbox/hide-my-email/pool/export` 只读获取全部可领取地址，供「复制所有可用邮箱」使用。保留原路径的只读 `POST` 供既有调用方查询所选范围。网页下载改用 `POST /pool/export-and-mark`，传入 `{ requestId, addresses? }`，省略地址导出全部。服务端锁定符合领取条件的地址，在同一事务标记已使用，并将原 TXT 保存到 V55 的 `mailbox_hme_export_receipt`。按账户和请求编号重试会返回原 TXT，同编号改用不同选择范围时拒绝。全部导出不受选中地址 1000 个的单请求上限影响。复制后的确认通过 `POST /pool/available/mark-used` 提交清单，每请求最多 1000 个，仅更新仍满足领取条件的地址，并返回实际更新数量。TXT 附件禁用缓存。

@@ -17,10 +17,11 @@ public interface MailboxHmeAppleMapper {
             WHERE remote.owner_id = #{owner} AND remote.apple_identity = #{identity}
                 AND (#{filter} = 'all' OR remote.state = #{filter})
                 AND (#{poolUsedOnly} = FALSE OR pool.address IS NOT NULL)
+                AND LOCATE(#{search}, CONVERT(LOWER(remote.address) USING utf8mb4) COLLATE utf8mb4_bin) > 0
             """;
 
     @Select("SELECT COUNT(*)\n" + FILTERED_ADDRESSES)
-    int count(int owner, String identity, String filter, boolean poolUsedOnly);
+    int count(int owner, String identity, String filter, boolean poolUsedOnly, String search);
 
     @Select("""
             SELECT remote.anonymous_id AS id, remote.address, remote.label, remote.note, remote.forward_to,
@@ -29,7 +30,7 @@ public interface MailboxHmeAppleMapper {
             ORDER BY remote.created_at_ms DESC, remote.anonymous_id
             LIMIT #{pageSize} OFFSET #{offset}
             """)
-    List<AppleAddress> addresses(int owner, String identity, String filter, boolean poolUsedOnly, int pageSize, int offset);
+    List<AppleAddress> addresses(int owner, String identity, String filter, boolean poolUsedOnly, String search, int pageSize, int offset);
 
     @Update("""
             UPDATE mailbox_hme_apple_address SET state = 'unknown'

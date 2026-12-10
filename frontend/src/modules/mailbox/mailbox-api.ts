@@ -146,8 +146,8 @@ function query(accountId: string, recipient: string) {
 }
 
 export const mailboxApi = {
-  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all') =>
-    api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter })}`, { signal }),
+  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all', q = '') =>
+    api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter, q })}`, { signal }),
   claimHiddenAddress: (requestId: string, note: string) =>
     api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note }) }),
   admitHiddenAddresses: (addresses: string[]) =>
@@ -165,8 +165,8 @@ export const mailboxApi = {
     apiResponse('/mailbox/hide-my-email/jobs', { method: 'POST', body: JSON.stringify(body) }),
   retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
   cancelHiddenRetry: (id: string) => apiResponse(`/mailbox/hide-my-email/jobs/${encodeURIComponent(id)}/cancel-retry`, { method: 'POST' }),
-  appleAddresses: (page: number, filter: AppleAddressFilter, poolUsedOnly: boolean, signal: AbortSignal) =>
-    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter, poolUsedOnly: String(poolUsedOnly) })}`, { signal }),
+  appleAddresses: (page: number, filter: AppleAddressFilter, poolUsedOnly: boolean, q: string, signal: AbortSignal) =>
+    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter, poolUsedOnly: String(poolUsedOnly), q })}`, { signal }),
   syncAppleAddresses: () => apiResponse(`${appleAddressesPath}/sync`, { method: 'POST' }),
   changeAppleAddress: (id: string, action: AppleAddressAction) =>
     apiResponse(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),

@@ -411,6 +411,10 @@ class MailboxConsoleIT {
         assertThat(usedPageTwo.path("page").asInt()).isEqualTo(2);
         assertThat(usedPageTwo.path("items").size()).isOne();
         assertThat(usedPageTwo.path("items").get(0).path("address").asString()).isEqualTo("directory-inactive@icloud.com");
+        var searched = require("GET", directory + "?poolUsedOnly=true&filter=inactive&q=%20INACTIVE%40%20", null, 200);
+        assertThat(searched.path("total").asInt()).isOne();
+        assertThat(searched.path("items").get(0).path("id").asString()).isEqualTo("directory-inactive");
+        assertThat(require("GET", directory + "?q=%25", null, 200).path("total").asInt()).isZero();
         System.out.println("PASS: persisted Apple directory, combined pool usage and Apple state pagination, and upstream failure handling.");
     }
 
@@ -423,6 +427,11 @@ class MailboxConsoleIT {
         registerFixtureAlias(mailboxId, legacy);
         registerFixtureAlias(mailboxId, excluded);
         assertThat(require("GET", root + "?filter=review", null, 200).path("total").asInt()).isEqualTo(2);
+        var searched = require("GET", root + "?filter=review&q=%20LEGACY%40%20", null, 200);
+        assertThat(searched.path("total").asInt()).isOne();
+        assertThat(searched.path("addresses").get(0).path("address").asString()).isEqualTo(legacy);
+        assertThat(require("GET", root + "?q=%E4%B8%8D%E5%AD%98%E5%9C%A8", null, 200).path("total").asInt()).isZero();
+        require("GET", root + "?q=" + "a".repeat(255), null, 400);
         assertThat(require("GET", root, null, 200).path("availableCount").asInt()).isZero();
         require("POST", root + "/pool/claim", Map.of("requestId", UUID.randomUUID()), 409);
         assertThat(require("POST", root + "/pool/admit", Map.of("addresses", List.of(legacy)), 200)
@@ -540,7 +549,7 @@ class MailboxConsoleIT {
         try (var connection = jdbc.getDataSource().getConnection()) {
             V53__backfill_sheerid_alias_usage.backfill(connection);
         }
-        assertThat(hme.countAddresses(1, "review")).isPositive();
+        assertThat(hme.countAddresses(1, "review", "")).isPositive();
         assertThat(jdbc.queryForObject("SELECT consumption_source FROM mailbox_hme_address WHERE address = ?",
                 String.class, historyAlias)).isEqualTo("sheerid");
         assertThat(jdbc.queryForObject("SELECT consumed_at FROM mailbox_hme_address WHERE address = ?",

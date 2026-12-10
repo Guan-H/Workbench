@@ -17,9 +17,9 @@ public interface MailboxHmeService {
 
     boolean directoryAvailable(int owner);
 
-    Status status(int owner, int page, String filter);
+    Status status(int owner, int page, String filter, String query);
 
-    AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly);
+    AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly, String query);
 
     void syncAppleAddresses(int owner);
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Alert as AAlert, Button as AButton, Input as AInput, InputNumber as AInputNumber, InputPassword as AInputPassword, Select as ASelect, Tag as ATag } from 'ant-design-vue'
+import { Alert as AAlert, Button as AButton, Input as AInput, InputNumber as AInputNumber, InputPassword as AInputPassword, InputSearch as AInputSearch, Select as ASelect, Tag as ATag } from 'ant-design-vue'
 import { MailPlus, X } from 'lucide-vue-next'
 import AppDialog from '../../shared/AppDialog.vue'
 import AppPagination from '../../shared/AppPagination.vue'
@@ -31,6 +31,8 @@ const navigation = ref<HTMLElement>()
 const addressList = ref<HTMLUListElement>()
 const poolFilter = ref<HiddenMailPoolFilter>('all')
 const requestedFilter = ref<HiddenMailPoolFilter>()
+const poolSearch = ref('')
+const poolSearchInput = ref('')
 const purpose = ref('')
 const claimRequestId = ref<string>()
 const inbox = ref<HiddenMailAddress>()
@@ -76,7 +78,7 @@ let active = true
 let interval: ReturnType<typeof setInterval> | undefined
 let request: AbortController | undefined
 
-async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false) {
+async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false, search = poolSearch.value) {
   request?.abort()
   const current = new AbortController()
   request = current
@@ -86,14 +88,15 @@ async function refresh(requestedPage = page.value, filter = poolFilter.value, in
     error.value = ''
   }
   try {
-    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter)
+    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter, search)
     if (!active || current.signal.aborted) return
     if (!status.value) {
       mailboxId.value = value.mailboxId ?? props.accounts[0]?.id ?? ''
       region.value = value.region ?? undefined
     }
-    if (poolFilter.value !== filter) {
+    if (poolFilter.value !== filter || poolSearch.value !== search) {
       poolFilter.value = filter
+      poolSearch.value = search
       selectedForPool.value = new Set()
       if (filter === 'consumed') selectingUsed.value = false
     }
@@ -149,6 +152,10 @@ function generate() {
 function changePoolFilter(event: Event) {
   const filter = (event.target as HTMLSelectElement).value as HiddenMailPoolFilter
   void refresh(1, filter, true)
+}
+
+function searchPool(value = '') {
+  void refresh(1, requestedFilter.value ?? poolFilter.value, true, value.trim())
 }
 
 function confirmCancelRetry(accepted: boolean) {
@@ -314,7 +321,7 @@ async function copy(value: string, label = '地址') {
   }
 }
 
-watch([page, poolFilter], () => {
+watch([page, poolFilter, poolSearch], () => {
   if (addressList.value) addressList.value.scrollTop = 0
 })
 
@@ -383,6 +390,9 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="!status.availableCount && !claimRequestId" class="hme-hint">生成地址或纳入旧地址后即可领取。</p>
           </form>
+          <AInputSearch v-model:value="poolSearchInput" class="hme-address-search" aria-label="搜索地址池邮箱"
+            placeholder="输入邮箱地址或片段" enter-button="搜索" :maxlength="254" allow-clear :loading="paging" :disabled="saving"
+            @search="searchPool" />
           <div class="hme-list-toolbar">
             <div class="hme-pool-filters">
               <label for="hme-pool-filter">地址记录</label>
@@ -440,7 +450,7 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ul>
-          <p v-else class="mail-card hme-empty">暂无符合条件的地址。</p>
+          <p v-else class="mail-card hme-empty" role="status">{{ poolSearch ? '没有找到匹配的地址，请更换关键词或清空搜索。' : '暂无符合条件的地址。' }}</p>
           <footer class="hme-pool-footer">
             <AppPagination v-if="pages > 1" class="hme-page" :page="page" :pages="pages" :disabled="poolBusy" show-page-summary
               show-less-items @update:page="refresh($event, poolFilter, true)" />

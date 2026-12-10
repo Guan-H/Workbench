@@ -30,6 +30,7 @@
 }
 
 .mailbox-surface :focus-visible { outline-color: var(--mail-blue); }
+.mailbox-surface .hme-address-search { flex-shrink: 0; max-inline-size: 320px; }
 .mailbox-surface .mail-primary-button.ant-btn:not(:disabled) {
   border-color: var(--mail-blue);
   background: var(--mail-blue);

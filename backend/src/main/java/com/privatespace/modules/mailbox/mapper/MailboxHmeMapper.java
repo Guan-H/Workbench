@@ -48,6 +48,8 @@ public interface MailboxHmeMapper {
             <if test="filter == 'consumed'">AND a.consumed_at IS NOT NULL</if>
             <if test="filter == 'available'">AND
             """ + AVAILABLE + "</if>";
+    // The stored address is ASCII, while search input may contain any Unicode characters.
+    String POOL_SEARCH = " AND LOCATE(#{search}, CONVERT(LOWER(a.address) USING utf8mb4) COLLATE utf8mb4_bin) > 0 ";
     String CAN_CLAIM = "a.owner_id = #{owner} AND " + AVAILABLE;
     String SELECTED_ADDRESSES = """
             <if test="addresses != null">
@@ -162,17 +164,17 @@ public interface MailboxHmeMapper {
             """)
     void insertAddress(MailboxHmeJob job);
 
-    @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + POOL_FILTER + """
+    @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + POOL_FILTER + POOL_SEARCH + """
             ORDER BY <if test="filter == 'claimed' or filter == 'awaiting'">a.claimed_at DESC,</if>
                 <if test="filter == 'consumed'">a.consumed_at DESC,</if> a.created_at DESC, a.address
             LIMIT 15 OFFSET #{offset}
             </script>
             """)
-    List<Alias> addresses(int owner, String filter, int offset);
+    List<Alias> addresses(int owner, String filter, String search, int offset);
 
     @Select("<script>SELECT COUNT(*) FROM mailbox_hme_address a WHERE a.owner_id = #{owner} "
-            + POOL_FILTER + "</script>")
-    int countAddresses(int owner, String filter);
+            + POOL_FILTER + POOL_SEARCH + "</script>")
+    int countAddresses(int owner, String filter, String search);
 
     @Select("SELECT COUNT(*) FROM mailbox_hme_address a WHERE " + CAN_CLAIM)
     int countAvailable(int owner);

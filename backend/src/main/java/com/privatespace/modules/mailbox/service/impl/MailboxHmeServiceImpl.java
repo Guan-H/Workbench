@@ -73,37 +73,45 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
 
     @Override
     public boolean directoryAvailable(int owner) {
-        return available() || mapper.countAddresses(owner, "all") > 0;
+        return available() || mapper.countAddresses(owner, "all", "") > 0;
     }
 
     @Override
-    public Status status(int owner, int requestedPage, String filter) {
+    public Status status(int owner, int requestedPage, String filter, String query) {
         if (!POOL_FILTERS.contains(filter)) throw new ApiException(400, "HME_INVALID_POOL_FILTER", "地址筛选条件无效。");
+        String search = addressSearch(query);
         var connection = mapper.connection(owner);
         var latest = mapper.latest(owner);
         Job job = latest == null ? null : new Job(latest.id(), latest.label(), latest.requestedCount(), latest.completedCount(),
                 latest.state(), latest.error(), latest.nextAttemptAt().toInstant(ZoneOffset.UTC));
-        int total = mapper.countAddresses(owner, filter);
+        int total = mapper.countAddresses(owner, filter, search);
         int page = Math.min(Math.max(requestedPage, 1), Math.max(1, (total + 14) / 15));
         String mailboxId = connection == null || mailbox.account(owner, connection.mailboxId()) == null
                 ? null : connection.mailboxId();
         return new Status(available(), mailboxId, connection == null ? null : connection.region(),
-                connection != null && connection.needsAuth(), job, mapper.addresses(owner, filter, (page - 1) * 15),
+                connection != null && connection.needsAuth(), job, mapper.addresses(owner, filter, search, (page - 1) * 15),
                 page, total, mapper.countAvailable(owner));
     }
 
     @Override
-    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter, boolean poolUsedOnly) {
+    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter, boolean poolUsedOnly, String query) {
         if (!APPLE_FILTERS.contains(filter)) throw new ApiException(400, "HME_APPLE_FILTER_INVALID", "Apple 地址筛选条件无效。");
+        String search = addressSearch(query);
         return transactions.execute(transaction -> {
             var connection = mapper.connection(owner);
             if (connection == null) return new AppleAddressPage(List.of(), 1, 0, APPLE_PAGE_SIZE);
             String identity = connection.appleIdentity();
-            int total = apple.count(owner, identity, filter, poolUsedOnly);
+            int total = apple.count(owner, identity, filter, poolUsedOnly, search);
             int page = Math.min(Math.max(1, requestedPage), Math.max(1, (total + APPLE_PAGE_SIZE - 1) / APPLE_PAGE_SIZE));
-            return new AppleAddressPage(apple.addresses(owner, identity, filter, poolUsedOnly, APPLE_PAGE_SIZE, (page - 1) * APPLE_PAGE_SIZE),
-                    page, total, APPLE_PAGE_SIZE);
+            return new AppleAddressPage(apple.addresses(owner, identity, filter, poolUsedOnly, search,
+                    APPLE_PAGE_SIZE, (page - 1) * APPLE_PAGE_SIZE), page, total, APPLE_PAGE_SIZE);
         });
+    }
+
+    private static String addressSearch(String query) {
+        String search = query.strip().toLowerCase(Locale.ROOT);
+        if (search.length() > 254) throw new ApiException(400, "HME_ADDRESS_QUERY_INVALID", "搜索内容最多 254 个字符。");
+        return search;
     }
 
     @Override
