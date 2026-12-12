@@ -107,6 +107,8 @@ export interface HiddenMailStatus {
   mailboxId: string | null
   region: 'global' | 'china' | null
   needsAuth: boolean
+  connectionId: string | null
+  connections: { id: string; mailboxId: string; region: 'global' | 'china'; displayName: string; needsAuth: boolean }[]
   latestJob: {
     id: string
     label: string
@@ -138,6 +140,9 @@ export function mailFolderLabel(source: FolderSource, path: string) {
 const accountPath = (id: string) => `/mailbox/accounts/${encodeURIComponent(id)}`
 const messagePath = (id: string) => `/mailbox/messages/${encodeURIComponent(id)}`
 const appleAddressesPath = '/mailbox/hide-my-email/apple-addresses'
+function connectionPath(path: string, connectionId?: string) {
+  return connectionId ? `${path}?${new URLSearchParams({ connectionId })}` : path
+}
 function query(accountId: string, recipient: string) {
   const params = new URLSearchParams()
   if (accountId) params.set('accountId', accountId)
@@ -146,8 +151,10 @@ function query(accountId: string, recipient: string) {
 }
 
 export const mailboxApi = {
-  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all', q = '') =>
-    api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter, q })}`, { signal }),
+  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all', q = '', connectionId?: string) =>
+    api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter, q,
+      ...(connectionId ? { connectionId } : {}),
+    })}`, { signal }),
   claimHiddenAddress: (requestId: string, note: string) =>
     api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note }) }),
   admitHiddenAddresses: (addresses: string[]) =>
@@ -159,17 +166,19 @@ export const mailboxApi = {
     api<{ marked: number }>('/mailbox/hide-my-email/pool/available/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
   exportHiddenAvailable: (request: HiddenMailExportRequest) =>
     apiResponse('/mailbox/hide-my-email/pool/export-and-mark', { method: 'POST', body: JSON.stringify(request) }),
-  connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string }) =>
+  connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string; displayName: string; connectionId?: string }) =>
     apiResponse('/mailbox/hide-my-email/connection', { method: 'PUT', body: JSON.stringify(body) }),
-  generateHidden: (body: { label: string; count: number }) =>
-    apiResponse('/mailbox/hide-my-email/jobs', { method: 'POST', body: JSON.stringify(body) }),
-  retryHidden: () => apiResponse('/mailbox/hide-my-email/jobs/retry', { method: 'POST' }),
+  generateHidden: (body: { label: string; count: number }, connectionId?: string) =>
+    apiResponse(connectionPath('/mailbox/hide-my-email/jobs', connectionId), { method: 'POST', body: JSON.stringify(body) }),
+  retryHidden: (connectionId?: string) => apiResponse(connectionPath('/mailbox/hide-my-email/jobs/retry', connectionId), { method: 'POST' }),
   cancelHiddenRetry: (id: string) => apiResponse(`/mailbox/hide-my-email/jobs/${encodeURIComponent(id)}/cancel-retry`, { method: 'POST' }),
-  appleAddresses: (page: number, filter: AppleAddressFilter, poolUsedOnly: boolean, q: string, signal: AbortSignal) =>
-    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter, poolUsedOnly: String(poolUsedOnly), q })}`, { signal }),
-  syncAppleAddresses: () => apiResponse(`${appleAddressesPath}/sync`, { method: 'POST' }),
-  changeAppleAddress: (id: string, action: AppleAddressAction) =>
-    apiResponse(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, { method: 'POST' }),
+  appleAddresses: (page: number, filter: AppleAddressFilter, poolUsedOnly: boolean, q: string, signal: AbortSignal, connectionId?: string) =>
+    api<AppleAddressPage>(`${appleAddressesPath}?${new URLSearchParams({ page: String(page), filter, poolUsedOnly: String(poolUsedOnly), q,
+      ...(connectionId ? { connectionId } : {}),
+    })}`, { signal }),
+  syncAppleAddresses: (connectionId?: string) => apiResponse(connectionPath(`${appleAddressesPath}/sync`, connectionId), { method: 'POST' }),
+  changeAppleAddress: (id: string, action: AppleAddressAction, connectionId?: string) =>
+    apiResponse(connectionPath(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, connectionId), { method: 'POST' }),
   status: (accountId: string, recipient: string, signal: AbortSignal) =>
     api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
   history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal, pageSize?: number) => {

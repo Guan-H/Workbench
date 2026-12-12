@@ -1,6 +1,7 @@
 package com.privatespace.modules.mailbox.mapper;
 
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Connection;
 import com.privatespace.modules.mailbox.entity.MailboxHmeConnection;
 import com.privatespace.modules.mailbox.entity.MailboxHmeJob;
 import org.apache.ibatis.annotations.Insert;
@@ -13,8 +14,9 @@ import java.util.List;
 
 @Mapper
 public interface MailboxHmeMapper {
-    String CONNECTION = "SELECT owner_id, mailbox_id, region, apple_identity, apple_partition, credential, needs_auth"
+    String CONNECTION = "SELECT owner_id, id, mailbox_id, region, apple_identity, apple_partition, credential, display_name, needs_auth"
             + " FROM mailbox_hme_connection WHERE owner_id = #{owner}";
+    String SELECT_CONNECTION = CONNECTION + " AND (#{id} IS NULL OR id = #{id}) ORDER BY created_at, id LIMIT 1";
     String JOB = "SELECT id, owner_id, mailbox_id, apple_identity, region, label, requested_count, completed_count, state, error,"
             + " candidate, reserve_started, failures, rate_limit_delay_seconds, next_attempt_at, lease_token FROM mailbox_hme_job";
     String APPLE_INACTIVE = """
@@ -60,26 +62,39 @@ public interface MailboxHmeMapper {
     String AVAILABLE_ADDRESSES = "SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + SELECTED_ADDRESSES
             + " ORDER BY a.created_at DESC, a.address";
 
-    @Select(CONNECTION)
-    MailboxHmeConnection connection(int owner);
+    @Select("SELECT id, mailbox_id, region, display_name, needs_auth FROM mailbox_hme_connection WHERE owner_id = #{owner} ORDER BY created_at, id")
+    List<Connection> connections(int owner);
 
-    @Select(CONNECTION + " FOR UPDATE")
-    MailboxHmeConnection lockConnection(int owner);
+    @Select(SELECT_CONNECTION)
+    MailboxHmeConnection connection(int owner, String id);
+
+    @Select(SELECT_CONNECTION + " FOR UPDATE")
+    MailboxHmeConnection lockConnection(int owner, String id);
+
+    @Select(CONNECTION + " AND apple_identity = #{identity}")
+    MailboxHmeConnection byAppleIdentity(int owner, String identity);
+
+    @Select(CONNECTION + " AND apple_identity = #{identity} FOR UPDATE")
+    MailboxHmeConnection lockAppleIdentity(int owner, String identity);
 
     @Insert("""
-            INSERT INTO mailbox_hme_connection (owner_id, mailbox_id, region, apple_identity, apple_partition, credential)
-            VALUES (#{ownerId}, #{mailboxId}, #{region}, #{appleIdentity}, #{applePartition}, #{credential}) AS incoming
+            INSERT INTO mailbox_hme_connection (owner_id, id, mailbox_id, region, apple_identity, apple_partition, credential, display_name)
+            VALUES (#{ownerId}, #{id}, #{mailboxId}, #{region}, #{appleIdentity}, #{applePartition}, #{credential}, #{displayName}) AS incoming
             ON DUPLICATE KEY UPDATE mailbox_id = incoming.mailbox_id, region = incoming.region,
-              apple_identity = incoming.apple_identity, apple_partition = incoming.apple_partition,
-              credential = incoming.credential, needs_auth = FALSE
+              apple_partition = incoming.apple_partition, credential = incoming.credential,
+              display_name = incoming.display_name, needs_auth = FALSE
             """)
     void saveConnection(MailboxHmeConnection connection);
 
-    @Update("UPDATE mailbox_hme_connection SET needs_auth = TRUE WHERE owner_id = #{owner} AND credential = #{credential}")
-    int markNeedsAuth(int owner, byte[] credential);
+    @Update("UPDATE mailbox_hme_connection SET needs_auth = TRUE WHERE owner_id = #{owner} AND id = #{id} AND credential = #{credential}")
+    int markNeedsAuth(int owner, String id, byte[] credential);
 
-    @Select(JOB + " WHERE owner_id = #{owner} ORDER BY created_at DESC, id DESC LIMIT 1")
-    MailboxHmeJob latest(int owner);
+    @Select(JOB + " WHERE owner_id = #{owner} AND apple_identity = #{identity} ORDER BY created_at DESC, id DESC LIMIT 1")
+    MailboxHmeJob latest(int owner, String identity);
+
+    @Select(JOB + " WHERE owner_id = #{owner} AND apple_identity = (SELECT apple_identity FROM mailbox_hme_connection"
+            + " WHERE owner_id = #{owner} AND id = #{id}) ORDER BY created_at DESC, id DESC LIMIT 1")
+    MailboxHmeJob latestForConnection(int owner, String id);
 
     @Select(JOB + " WHERE id = #{id} AND lease_token = #{token} FOR UPDATE")
     MailboxHmeJob lockClaim(String id, String token);

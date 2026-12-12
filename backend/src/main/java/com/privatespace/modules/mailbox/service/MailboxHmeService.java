@@ -17,13 +17,13 @@ public interface MailboxHmeService {
 
     boolean directoryAvailable(int owner);
 
-    Status status(int owner, int page, String filter, String query);
+    Status status(int owner, int page, String filter, String query, String connectionId);
 
-    AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly, String query);
+    AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly, String query, String connectionId);
 
-    void syncAppleAddresses(int owner);
+    void syncAppleAddresses(int owner, String connectionId);
 
-    void changeAppleAddress(int owner, String id, boolean delete);
+    void changeAppleAddress(int owner, String id, boolean delete, String connectionId);
 
     Alias claim(int owner, ClaimRequest request);
 
@@ -37,11 +37,11 @@ public interface MailboxHmeService {
 
     int markAvailableUsed(int owner, PoolAddressesRequest request);
 
-    void connect(int owner, ConnectRequest request);
+    String connect(int owner, ConnectRequest request);
 
-    void generate(int owner, GenerateRequest request);
+    void generate(int owner, GenerateRequest request, String connectionId);
 
-    void retry(int owner);
+    void retry(int owner, String connectionId);
 
     void cancelRetry(int owner, UUID id);
 }

@@ -17,7 +17,8 @@ public final class MailboxHmeDtos {
 
     public record ConnectRequest(@NotBlank @Size(max = 36) String mailboxId,
                                  @NotBlank @Pattern(regexp = "global|china") String region,
-                                 @NotBlank @Size(max = 16384) String cookie) {
+                                 @NotBlank @Size(max = 16384) String cookie,
+                                 UUID connectionId, @Size(max = 64) String displayName) {
         @Override
         public String toString() {
             return "ConnectRequest[Apple session redacted]";
@@ -43,7 +44,10 @@ public final class MailboxHmeDtos {
     public record Alias(String address, String mailboxId, Instant createdAt, String poolState,
                         Instant claimedAt, String claimNote, Instant consumedAt, String consumptionSource) {}
 
+    public record Connection(String id, String mailboxId, String region, String displayName, boolean needsAuth) {}
+
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
+                         String connectionId, List<Connection> connections,
                          Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}
 
     public record AppleAddress(String id, String address, String label, String note, String forwardTo,

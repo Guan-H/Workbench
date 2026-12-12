@@ -10,7 +10,7 @@ import {
   type AppleAddress, type AppleAddressAction, type AppleAddressFilter, type AppleAddressPage, type AppleAddressState,
 } from './mailbox-api'
 
-const props = defineProps<{ open: boolean; canManage: boolean; needsAuth: boolean }>()
+const props = defineProps<{ open: boolean; canManage: boolean; needsAuth: boolean; connectionId?: string }>()
 const emit = defineEmits<{ changed: []; authorize: [] }>()
 
 type BatchSelection = { action: AppleAddressAction; addresses: AppleAddress[] }
@@ -56,7 +56,8 @@ async function load(target = page.value, nextFilter = filter.value) {
   controller = current
   loading.value = true
   try {
-    const response = await mailboxApi.appleAddresses(target, nextFilter.state, nextFilter.poolUsedOnly, nextFilter.search, current.signal)
+    const response = await mailboxApi.appleAddresses(target, nextFilter.state, nextFilter.poolUsedOnly, nextFilter.search,
+      current.signal, props.connectionId)
     if (!active || current.signal.aborted) return
     if (nextFilter.state !== filter.value.state || nextFilter.poolUsedOnly !== filter.value.poolUsedOnly
       || nextFilter.search !== filter.value.search) selected.value.clear()
@@ -98,7 +99,7 @@ async function sync() {
   notice.value = ''
   selected.value.clear()
   try {
-    await mailboxApi.syncAppleAddresses()
+    await mailboxApi.syncAppleAddresses(props.connectionId)
     if (!active || !props.open) return
     emit('changed')
     notice.value = 'Apple 地址已同步'
@@ -152,7 +153,7 @@ async function confirm(accepted: boolean) {
         continue
       }
       try {
-        await mailboxApi.changeAppleAddress(item.id, selection.action)
+        await mailboxApi.changeAppleAddress(item.id, selection.action, props.connectionId)
         results.value.push({ address: item.address, state: 'success', text: selection.action === 'deactivate' ? '已停用' : '已删除' })
       } catch (cause) {
         results.value.push({ address: item.address, state: 'failed', text: mailboxError(cause) })

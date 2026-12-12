@@ -49,9 +49,9 @@ public class MailboxHmeController {
     @GetMapping
     public Status status(Principal principal, @RequestParam(defaultValue = "1") int page,
                          @RequestParam(defaultValue = "all") String filter, @RequestParam(defaultValue = "") String q,
-                         HttpServletResponse response) {
+                         @RequestParam(required = false) String connectionId, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return hme.status(owner(principal), page, filter, q);
+        return hme.status(owner(principal), page, filter, q, connectionId);
     }
 
     @GetMapping("/apple-addresses")
@@ -59,27 +59,29 @@ public class MailboxHmeController {
                                             @RequestParam(defaultValue = "all") String filter,
                                             @RequestParam(defaultValue = "false") boolean poolUsedOnly,
                                             @RequestParam(defaultValue = "") String q,
-                                            HttpServletResponse response) {
+                                            @RequestParam(required = false) String connectionId, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return hme.appleAddresses(owner(principal), page, filter, poolUsedOnly, q);
+        return hme.appleAddresses(owner(principal), page, filter, poolUsedOnly, q, connectionId);
     }
 
     @PostMapping("/apple-addresses/sync")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void syncAppleAddresses(Principal principal) {
-        hme.syncAppleAddresses(owner(principal));
+    public void syncAppleAddresses(Principal principal, @RequestParam(required = false) String connectionId) {
+        hme.syncAppleAddresses(owner(principal), connectionId);
     }
 
     @PostMapping("/apple-addresses/{id}/deactivate")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deactivateAppleAddress(Principal principal, @PathVariable String id) {
-        hme.changeAppleAddress(owner(principal), id, false);
+    public void deactivateAppleAddress(Principal principal, @PathVariable String id,
+                                       @RequestParam(required = false) String connectionId) {
+        hme.changeAppleAddress(owner(principal), id, false, connectionId);
     }
 
     @PostMapping("/apple-addresses/{id}/delete")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void deleteAppleAddress(Principal principal, @PathVariable String id) {
-        hme.changeAppleAddress(owner(principal), id, true);
+    public void deleteAppleAddress(Principal principal, @PathVariable String id,
+                                   @RequestParam(required = false) String connectionId) {
+        hme.changeAppleAddress(owner(principal), id, true, connectionId);
     }
 
     @PostMapping("/pool/claim")
@@ -120,20 +122,22 @@ public class MailboxHmeController {
 
     @PutMapping("/connection")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void connect(Principal principal, @Valid @RequestBody ConnectRequest request) {
-        hme.connect(owner(principal), request);
+    public void connect(Principal principal, @Valid @RequestBody ConnectRequest request, HttpServletResponse response) {
+        response.setHeader("X-HME-Connection-Id", hme.connect(owner(principal), request));
+        response.setHeader("Cache-Control", "no-store");
     }
 
     @PostMapping("/jobs")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void generate(Principal principal, @Valid @RequestBody GenerateRequest request) {
-        hme.generate(owner(principal), request);
+    public void generate(Principal principal, @Valid @RequestBody GenerateRequest request,
+                         @RequestParam(required = false) String connectionId) {
+        hme.generate(owner(principal), request, connectionId);
     }
 
     @PostMapping("/jobs/retry")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public void retry(Principal principal) {
-        hme.retry(owner(principal));
+    public void retry(Principal principal, @RequestParam(required = false) String connectionId) {
+        hme.retry(owner(principal), connectionId);
     }
 
     @PostMapping("/jobs/{id}/cancel-retry")

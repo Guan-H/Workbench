@@ -5,6 +5,7 @@ import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Alias;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddress;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.AppleAddressPage;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ClaimRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Connection;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ConnectRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ExportAddressesRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
@@ -77,11 +78,14 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public Status status(int owner, int requestedPage, String filter, String query) {
+    public Status status(int owner, int requestedPage, String filter, String query, String connectionId) {
         if (!POOL_FILTERS.contains(filter)) throw new ApiException(400, "HME_INVALID_POOL_FILTER", "地址筛选条件无效。");
         String search = addressSearch(query);
-        var connection = mapper.connection(owner);
-        var latest = mapper.latest(owner);
+        var connections = mapper.connections(owner);
+        Connection connection = connectionId == null ? connections.stream().findFirst().orElse(null)
+                : connections.stream().filter(item -> item.id().equals(connectionId)).findFirst()
+                        .orElseThrow(MailboxHmeServiceImpl::connectionMissing);
+        var latest = connection == null ? null : mapper.latestForConnection(owner, connection.id());
         Job job = latest == null ? null : new Job(latest.id(), latest.label(), latest.requestedCount(), latest.completedCount(),
                 latest.state(), latest.error(), latest.nextAttemptAt().toInstant(ZoneOffset.UTC));
         int total = mapper.countAddresses(owner, filter, search);
@@ -89,16 +93,19 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         String mailboxId = connection == null || mailbox.account(owner, connection.mailboxId()) == null
                 ? null : connection.mailboxId();
         return new Status(available(), mailboxId, connection == null ? null : connection.region(),
-                connection != null && connection.needsAuth(), job, mapper.addresses(owner, filter, search, (page - 1) * 15),
+                connection != null && connection.needsAuth(), connection == null ? null : connection.id(), connections,
+                job, mapper.addresses(owner, filter, search, (page - 1) * 15),
                 page, total, mapper.countAvailable(owner));
     }
 
     @Override
-    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter, boolean poolUsedOnly, String query) {
+    public AppleAddressPage appleAddresses(int owner, int requestedPage, String filter, boolean poolUsedOnly, String query,
+                                           String connectionId) {
         if (!APPLE_FILTERS.contains(filter)) throw new ApiException(400, "HME_APPLE_FILTER_INVALID", "Apple 地址筛选条件无效。");
         String search = addressSearch(query);
         return transactions.execute(transaction -> {
-            var connection = mapper.connection(owner);
+            var connection = mapper.connection(owner, connectionId);
+            if (connection == null && connectionId != null) throw connectionMissing();
             if (connection == null) return new AppleAddressPage(List.of(), 1, 0, APPLE_PAGE_SIZE);
             String identity = connection.appleIdentity();
             int total = apple.count(owner, identity, filter, poolUsedOnly, search);
@@ -115,9 +122,9 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public void syncAppleAddresses(int owner) {
+    public void syncAppleAddresses(int owner, String connectionId) {
         manageAppleAddresses(owner, () -> {
-            var connection = transactions.execute(transaction -> requireConnection(owner));
+            var connection = transactions.execute(transaction -> requireConnection(owner, connectionId));
             List<AppleAddress> aliases;
             try {
                 aliases = gateway.directory(connection.region(), connection.applePartition(), directoryCredential(connection));
@@ -125,7 +132,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 throw directoryFailure(connection, failure);
             }
             transactions.executeWithoutResult(transaction -> {
-                var current = requireConnection(owner);
+                var current = requireConnection(owner, connection.id());
                 if (!Arrays.equals(connection.credential(), current.credential())) {
                     throw new ApiException(409, "HME_APPLE_CONNECTION_CHANGED", "Apple 连接已变化，请重新同步列表。");
                 }
@@ -137,10 +144,10 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public void changeAppleAddress(int owner, String id, boolean delete) {
+    public void changeAppleAddress(int owner, String id, boolean delete, String connectionId) {
         if (!id.matches("[A-Za-z0-9_-]{1,128}")) throw new ApiException(400, "HME_APPLE_ADDRESS_INVALID", "Apple 地址编号无效。");
         manageAppleAddresses(owner, () -> {
-            var connection = transactions.execute(transaction -> requireConnection(owner));
+            var connection = transactions.execute(transaction -> requireConnection(owner, connectionId));
             String identity = connection.appleIdentity();
             String expected = delete ? "inactive" : "active";
             String cookie = directoryCredential(connection);
@@ -178,7 +185,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     private ApiException directoryFailure(MailboxHmeConnection connection, MailboxHmeGateway.Failure failure) {
         return switch (failure.getMessage()) {
             case "auth_required" -> {
-                mapper.markNeedsAuth(connection.ownerId(), connection.credential());
+                mapper.markNeedsAuth(connection.ownerId(), connection.id(), connection.credential());
                 yield new ApiException(409, "HME_AUTH_REQUIRED", "Apple 会话已失效，请更新授权后重新同步列表。");
             }
             case "rate_limited" -> new ApiException(429, "HME_APPLE_RATE_LIMITED", "Apple 暂时限制地址操作，请稍后再试。");
@@ -275,7 +282,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public void connect(int owner, ConnectRequest request) {
+    public String connect(int owner, ConnectRequest request) {
         requireReady();
         if (mailbox.account(owner, request.mailboxId()) == null) throw mailboxMissing();
         String cookie = request.cookie().strip();
@@ -294,31 +301,41 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 default -> new ApiException(502, "HME_APPLE_UNAVAILABLE", "暂时无法验证 Apple 会话，请稍后重试。");
             };
         }
-        transactions.executeWithoutResult(status -> {
+        return transactions.execute(status -> {
             if (mailbox.lockAccount(owner, request.mailboxId()) == null) throw mailboxMissing();
-            var previous = mapper.lockConnection(owner);
-            var latest = mapper.latest(owner);
-            boolean sameAccount = previous != null && previous.appleIdentity().equals(apple.identity())
-                    && previous.mailboxId().equals(request.mailboxId()) && previous.region().equals(request.region());
-            if (latest != null && IN_PROGRESS.contains(latest.state()) && !sameAccount) {
+            var previous = mapper.lockAppleIdentity(owner, apple.identity());
+            if (request.connectionId() != null && (previous == null || !previous.id().equals(request.connectionId().toString()))) {
+                throw new ApiException(409, "HME_APPLE_ACCOUNT_MISMATCH", "请使用所选 Apple 账号的 Cookie 更新授权。");
+            }
+            boolean sameBinding = previous != null && previous.mailboxId().equals(request.mailboxId())
+                    && previous.region().equals(request.region());
+            if (request.connectionId() == null && previous != null && !sameBinding) {
+                throw new ApiException(409, "HME_APPLE_ACCOUNT_EXISTS", "此 Apple 账号已连接，请选中该账号后更新授权。");
+            }
+            var latest = mapper.latest(owner, apple.identity());
+            boolean resumesJob = latest != null && latest.mailboxId().equals(request.mailboxId()) && latest.region().equals(request.region());
+            if (latest != null && IN_PROGRESS.contains(latest.state()) && !resumesJob) {
                 if (mailbox.account(owner, latest.mailboxId()) != null) {
                     throw new ApiException(409, "HME_JOB_IN_PROGRESS", "请使用原 Apple 账号和收件邮箱继续当前任务。");
                 }
                 mapper.stopForMissingMailbox(latest.id(), owner);
             }
             byte[] encrypted = cipher.encrypt(owner, request.mailboxId(), ENCRYPTION_CONTEXT, apple.identity(), cookie);
-            mapper.saveConnection(new MailboxHmeConnection(owner, request.mailboxId(), request.region(),
-                    apple.identity(), apple.partition(), encrypted, false));
-            if (latest != null && sameAccount && "auth_required".equals(latest.state())) mapper.resume(latest.id(), owner);
+            String id = previous == null ? UUID.randomUUID().toString() : previous.id();
+            String displayName = request.displayName() == null ? previous == null ? "" : previous.displayName() : request.displayName().strip();
+            mapper.saveConnection(new MailboxHmeConnection(owner, id, request.mailboxId(), request.region(),
+                    apple.identity(), apple.partition(), encrypted, displayName, false));
+            if (resumesJob && "auth_required".equals(latest.state())) mapper.resume(latest.id(), owner);
+            return id;
         });
     }
 
     @Override
-    public void generate(int owner, GenerateRequest request) {
+    public void generate(int owner, GenerateRequest request, String connectionId) {
         requireReady();
         transactions.executeWithoutResult(status -> {
-            var connection = requireConnection(owner);
-            var latest = mapper.latest(owner);
+            var connection = requireConnection(owner, connectionId);
+            var latest = mapper.latest(owner, connection.appleIdentity());
             if (latest != null && IN_PROGRESS.contains(latest.state())) {
                 throw new ApiException(409, "HME_JOB_IN_PROGRESS", "已有批量生成任务在处理，请等待当前任务结束。");
             }
@@ -327,11 +344,11 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public void retry(int owner) {
+    public void retry(int owner, String connectionId) {
         requireReady();
         transactions.executeWithoutResult(status -> {
-            var connection = requireConnection(owner);
-            var latest = mapper.latest(owner);
+            var connection = requireConnection(owner, connectionId);
+            var latest = mapper.latest(owner, connection.appleIdentity());
             if (latest == null || !"failed".equals(latest.state())
                     || !matches(latest, connection)) {
                 throw new ApiException(409, "HME_RETRY_UNAVAILABLE", "当前没有可以重试的生成任务。");
@@ -371,7 +388,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         if (due == null) return;
         String token = UUID.randomUUID().toString();
         if (mapper.claim(due.id(), token) == 0) return;
-        var connection = mapper.connection(due.ownerId());
+        var connection = mapper.byAppleIdentity(due.ownerId(), due.appleIdentity());
         if (connection == null || !matches(due, connection)
                 || mailbox.account(due.ownerId(), due.mailboxId()) == null) {
             mapper.defer(due.id(), token, "failed", "mailbox_missing", due.failures(), 0);
@@ -397,7 +414,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         } catch (MailboxHmeGateway.Failure failure) {
             if ("auth_required".equals(failure.getMessage())) {
                 transactions.executeWithoutResult(status -> {
-                    boolean rejected = mapper.markNeedsAuth(due.ownerId(), connection.credential()) > 0;
+                    boolean rejected = mapper.markNeedsAuth(due.ownerId(), connection.id(), connection.credential()) > 0;
                     mapper.defer(due.id(), token, rejected ? "auth_required" : "queued",
                             rejected ? "auth_required" : null, due.failures(), 0);
                 });
@@ -449,8 +466,9 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         return Math.max(minimum, backoff);
     }
 
-    private MailboxHmeConnection requireConnection(int owner) {
-        var connection = mapper.lockConnection(owner);
+    private MailboxHmeConnection requireConnection(int owner, String connectionId) {
+        var connection = mapper.lockConnection(owner, connectionId);
+        if (connection == null && connectionId != null) throw connectionMissing();
         if (connection == null || connection.needsAuth()) {
             throw new ApiException(409, "HME_AUTH_REQUIRED", "请先连接有效的 iCloud 网页会话。");
         }
@@ -469,5 +487,9 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
 
     private static ApiException mailboxMissing() {
         return new ApiException(404, "HME_MAILBOX_MISSING", "请先添加 Apple 转发到的收件邮箱。");
+    }
+
+    private static ApiException connectionMissing() {
+        return new ApiException(404, "HME_CONNECTION_MISSING", "找不到所选 Apple 账号，请重新选择。");
     }
 }

@@ -70,6 +70,8 @@ class MailboxConsoleIT {
     static final String BROWSER_ACCOUNT = "browser@workbench.test";
     static final String BATCH_ACCOUNT = "batch@workbench.test";
     static final String BROWSER_POOL_ALIAS = "pool-browser-new@private.icloud.com";
+    static final String FIRST_APPLE = "10000000-0000-4000-8000-000000000001";
+    static final String SECOND_APPLE = "10000000-0000-4000-8000-000000000002";
     static final String ALIAS = "alias@workbench.test";
     static final String SECRET = "imap-fixture-" + UUID.randomUUID();
     static final String WEB_PASSWORD = "web-fixture-" + UUID.randomUUID();
@@ -319,7 +321,11 @@ class MailboxConsoleIT {
 
         verifyAliasPool(alphaId);
         byte[] credential = new MailCredentialCipher(HME_KEY).encrypt(1, alphaId, "icloud-hme", "123", "fixture=unreachable");
-        hme.saveConnection(new MailboxHmeConnection(1, alphaId, "global", "123", "68", credential, false));
+        hme.saveConnection(new MailboxHmeConnection(1, FIRST_APPLE, alphaId, "global", "123", "68", credential, "个人", false));
+        var secondCredential = new MailCredentialCipher(HME_KEY).encrypt(1, alphaId, "icloud-hme", "124", "fixture=secondary");
+        hme.saveConnection(new MailboxHmeConnection(1, SECOND_APPLE, alphaId, "china", "124", "206", secondCredential, "备用", false));
+        appleDirectory.save(1, "124", new AppleAddress("directory-active", "directory-secondary@icloud.com", "备用地址", "",
+                FIRST, 1796651656036L, "active", false));
         appleDirectory.save(1, "123", new AppleAddress("directory-active", "directory-active@icloud.com", "测试启用地址", "",
                 FIRST, 1796651656036L, "active", false));
         appleDirectory.save(1, "123", new AppleAddress("directory-inactive", "directory-inactive@icloud.com", "测试停用地址", "",
@@ -361,6 +367,7 @@ class MailboxConsoleIT {
         verifyAliasBatchProgress();
         verifySheerIdAliasUsage();
         verifyAppleDirectory(alphaId);
+        verifyMultipleAppleConnections(alphaId);
         System.out.println("PASS: independent inbox and junk IMAPS polling, default enable, opt-out, resume baseline, and persisted source.");
     }
 
@@ -464,6 +471,47 @@ class MailboxConsoleIT {
         assertThat(review.path("addresses").get(0).path("address").asString()).isEqualTo(excluded);
         assertThat(review.path("availableCount").asInt()).isZero();
         System.out.println("PASS: concurrent unique claims, idempotent retries, claim history, and opt-in for legacy aliases.");
+    }
+
+    private void verifyMultipleAppleConnections(String originalMailbox) {
+        String mailbox = "backup-icloud-forwarding@workbench.test";
+        String root = "/mailbox/hide-my-email";
+        first.setUser(mailbox, mailbox, SECRET);
+        String backupMailbox = require("POST", "/mailbox/accounts", account("alibaba", mailbox, SECRET), 201).path("id").asString();
+        var cipher = new MailCredentialCipher(HME_KEY);
+        byte[] backupCredential = cipher.encrypt(1, backupMailbox, "icloud-hme", "124", "fixture=backup");
+        hme.saveConnection(new MailboxHmeConnection(1, SECOND_APPLE, backupMailbox, "china", "124", "206", backupCredential, "备用", false));
+
+        String firstScope = "?connectionId=" + FIRST_APPLE;
+        String secondScope = "?connectionId=" + SECOND_APPLE;
+        var primary = require("GET", root, null, 200);
+        var backup = require("GET", root + secondScope, null, 200);
+        assertThat(primary.path("connectionId").asString()).isEqualTo(FIRST_APPLE);
+        assertThat(primary.path("connections").size()).isEqualTo(2);
+        assertThat(primary.path("mailboxId").asString()).isEqualTo(originalMailbox);
+        assertThat(backup.path("connectionId").asString()).isEqualTo(SECOND_APPLE);
+        assertThat(backup.path("mailboxId").asString()).isEqualTo(backupMailbox);
+        assertThat(backup.path("region").asString()).isEqualTo("china");
+        assertThat(backup.path("latestJob").isNull()).isTrue();
+        assertThat(backup.path("connections").toString()).doesNotContain("credential", "appleIdentity", "cookie");
+        require("GET", root + "?connectionId=" + UUID.randomUUID(), null, 404);
+
+        var aliases = require("GET", root + "/apple-addresses" + secondScope, null, 200).path("items");
+        assertThat(aliases.size()).isOne();
+        assertThat(aliases.get(0).path("address").asString()).isEqualTo("directory-secondary@icloud.com");
+        require("POST", root + "/apple-addresses/directory-inactive/delete" + secondScope, null, 409);
+        require("POST", root + "/jobs" + firstScope, Map.of("label", "主账号批次", "count", 2), 202);
+        require("POST", root + "/jobs" + secondScope, Map.of("label", "备用账号批次", "count", 3), 202);
+        require("POST", root + "/jobs" + secondScope, Map.of("label", "重复的备用批次", "count", 2), 409);
+        assertThat(require("GET", root + firstScope, null, 200).path("latestJob").path("label").asString()).isEqualTo("主账号批次");
+        assertThat(require("GET", root + secondScope, null, 200).path("latestJob").path("label").asString()).isEqualTo("备用账号批次");
+        assertThat(hme.latest(1, "124").mailboxId()).isEqualTo(backupMailbox);
+
+        assertThat(hme.markNeedsAuth(1, FIRST_APPLE, backupCredential)).isZero();
+        assertThat(hme.markNeedsAuth(1, SECOND_APPLE, backupCredential)).isOne();
+        assertThat(require("GET", root + firstScope, null, 200).path("needsAuth").asBoolean()).isFalse();
+        assertThat(require("GET", root + secondScope, null, 200).path("needsAuth").asBoolean()).isTrue();
+        System.out.println("PASS: independent Apple connections, directories, receiving mailboxes, generation jobs, and authorization state.");
     }
 
     private void verifyAliasConsumption() throws Exception {
@@ -640,7 +688,7 @@ class MailboxConsoleIT {
         assertThat(waiting.path("state").asString()).isEqualTo("waiting");
         assertThat(waiting.path("error").asString()).isEqualTo("rate_limited");
         assertThat(java.time.Instant.parse(waiting.path("nextAttemptAt").asString())).isAfter(java.time.Instant.now().plusSeconds(90));
-        assertThat(hme.latest(1).rateLimitDelaySeconds()).isEqualTo(120);
+        assertThat(hme.latest(1, "123").rateLimitDelaySeconds()).isEqualTo(120);
 
         String alias = "batch-progress@private.icloud.com";
         int availableBeforeSave = require("GET", root, null, 200).path("availableCount").asInt();
@@ -653,7 +701,7 @@ class MailboxConsoleIT {
         var progress = require("GET", root, null, 200);
         assertThat(progress.path("latestJob").path("completedCount").asInt()).isOne();
         assertThat(progress.path("availableCount").asInt()).isEqualTo(availableBeforeSave + 1);
-        assertThat(hme.latest(1).rateLimitDelaySeconds()).isZero();
+        assertThat(hme.latest(1, "123").rateLimitDelaySeconds()).isZero();
 
         String cancel = root + "/jobs/" + id + "/cancel-retry";
         assertThat(jdbc.update(lease, token, id)).isOne();

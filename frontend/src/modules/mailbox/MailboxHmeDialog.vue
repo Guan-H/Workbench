@@ -15,12 +15,15 @@ const emit = defineEmits<{ close: [] }>()
 const maxBatchSize = 50
 const dialogOpen = ref(true)
 const status = ref<HiddenMailStatus>()
+const connectionId = computed(() => status.value?.connectionId ?? undefined)
 const mailboxId = ref('')
+const displayName = ref('')
 const region = ref<'global' | 'china'>()
 const cookie = ref('')
 const label = ref('')
 const count = ref<number | undefined>(5)
 const editing = ref(false)
+const addingConnection = ref(false)
 const saving = ref(false)
 const paging = ref(false)
 const error = ref('')
@@ -45,6 +48,12 @@ const copiedAddresses = ref<{ addresses: string[]; clipboardWritten: boolean }>(
 const poolBusy = computed(() => saving.value || paging.value)
 const pages = computed(() => Math.max(1, Math.ceil((status.value?.total ?? 0) / 15)))
 const accountOptions = computed(() => props.accounts.map(account => ({ label: account.email, value: account.id })))
+const connectionOptions = computed(() => status.value?.connections.map((connection, index) => {
+  const name = connection.displayName || `Apple 账号 ${index + 1}`
+  const email = props.accounts.find(account => account.id === connection.mailboxId)?.email ?? '收件邮箱未接入'
+  const suffix = connection.needsAuth ? ' · 需要重新授权' : ''
+  return { value: connection.id, label: `${name} · ${email}${suffix}` }
+}) ?? [])
 const mailboxIds = computed(() => new Set(props.accounts.map(account => account.id)))
 const selectingAvailable = computed(() => !selectingUsed.value && poolFilter.value === 'available')
 const selectingPool = computed(() => selectingUsed.value || selectingAvailable.value || poolFilter.value === 'review')
@@ -57,7 +66,9 @@ const batchQuantity = computed(() => {
   return quantity != null && Number.isInteger(quantity) && quantity >= 1 && quantity <= maxBatchSize ? quantity : undefined
 })
 const pending = computed(() => ['queued', 'waiting', 'auth_required'].includes(status.value?.latestJob?.state ?? ''))
-const showConnection = computed(() => status.value?.available && (!connectedEmail.value || status.value.needsAuth || editing.value))
+const showConnection = computed(() => status.value?.available
+  && (addingConnection.value || !connectedEmail.value || status.value.needsAuth || editing.value))
+const lockBinding = computed(() => !addingConnection.value && pending.value && !!connectedEmail.value)
 const job = computed(() => status.value?.latestJob)
 const stateNames = {
   queued: '处理中',
@@ -78,7 +89,8 @@ let active = true
 let interval: ReturnType<typeof setInterval> | undefined
 let request: AbortController | undefined
 
-async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false, search = poolSearch.value) {
+async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false,
+  search = poolSearch.value, selectedConnection = connectionId.value) {
   request?.abort()
   const current = new AbortController()
   request = current
@@ -88,12 +100,9 @@ async function refresh(requestedPage = page.value, filter = poolFilter.value, in
     error.value = ''
   }
   try {
-    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter, search)
+    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter, search, selectedConnection)
     if (!active || current.signal.aborted) return
-    if (!status.value) {
-      mailboxId.value = value.mailboxId ?? props.accounts[0]?.id ?? ''
-      region.value = value.region ?? undefined
-    }
+    if (!status.value || value.connectionId !== status.value.connectionId) populateConnection(value)
     if (poolFilter.value !== filter || poolSearch.value !== search) {
       poolFilter.value = filter
       poolSearch.value = search
@@ -127,26 +136,82 @@ async function submit(action: () => Promise<unknown>, refreshPage = 1) {
   }
 }
 
-function connect() {
+function populateConnection(value = status.value) {
+  const connection = value?.connections.find(item => item.id === value.connectionId)
+  mailboxId.value = value?.mailboxId ?? (connection ? '' : props.accounts[0]?.id ?? '')
+  region.value = connection?.region
+  displayName.value = connection?.displayName ?? ''
+  cookie.value = ''
+}
+
+function selectConnection(event: Event) {
+  const control = event.target as HTMLSelectElement
+  const selected = control.value
+  if (!selected || selected === connectionId.value || poolBusy.value) return
+  control.value = connectionId.value ?? ''
+  addingConnection.value = false
+  editing.value = false
+  cancelConfirmation.value = undefined
+  notice.value = ''
+  populateConnection()
+  void refresh(page.value, poolFilter.value, true, poolSearch.value, selected)
+}
+
+function startConnection(add: boolean) {
+  addingConnection.value = add
+  editing.value = true
+  populateConnection()
+  if (add) {
+    mailboxId.value = ''
+    region.value = undefined
+    displayName.value = ''
+  }
+  view.value = 'generate'
+}
+
+function closeConnectionForm() {
+  addingConnection.value = false
+  editing.value = false
+  populateConnection()
+}
+
+async function connect() {
   const selectedRegion = region.value
-  if (!mailboxId.value || !cookie.value.trim() || !selectedRegion) return
-  void submit(async () => {
-    const value = cookie.value.trim()
-    cookie.value = ''
-    await mailboxApi.connectHidden({ mailboxId: mailboxId.value, region: selectedRegion, cookie: value })
-    editing.value = false
+  if (poolBusy.value || !mailboxId.value || !cookie.value.trim() || !selectedRegion) return
+  const updating = !addingConnection.value ? connectionId.value : undefined
+  saving.value = true
+  error.value = ''
+  notice.value = ''
+  const value = cookie.value.trim()
+  cookie.value = ''
+  try {
+    const response = await mailboxApi.connectHidden({ mailboxId: mailboxId.value, region: selectedRegion, cookie: value,
+      displayName: displayName.value.trim(), connectionId: updating })
+    if (!active) return
+    const connectedId = response.headers.get('X-HME-Connection-Id') ?? updating
+    await refresh(1, poolFilter.value, false, poolSearch.value, connectedId)
+    closeConnectionForm()
     notice.value = 'Apple 网页会话已验证'
-  })
+  } catch (cause) {
+    if (active) error.value = mailboxError(cause)
+  } finally {
+    saving.value = false
+  }
 }
 
 function generate() {
   const quantity = batchQuantity.value
   const batchLabel = label.value.trim()
-  if (quantity == null || !batchLabel) return
+  if (poolBusy.value || quantity == null || !batchLabel || !connectionId.value) return
   void submit(async () => {
-    await mailboxApi.generateHidden({ label: batchLabel, count: quantity })
+    await mailboxApi.generateHidden({ label: batchLabel, count: quantity }, connectionId.value)
     notice.value = '已加入后台队列'
   })
+}
+
+function retryGeneration() {
+  const id = connectionId.value
+  if (id && !poolBusy.value) void submit(() => mailboxApi.retryHidden(id))
 }
 
 function changePoolFilter(event: Event) {
@@ -326,6 +391,7 @@ watch([page, poolFilter, poolSearch], () => {
 })
 
 watch(view, (current, previous) => {
+  if (previous === 'generate' && current !== 'generate' && editing.value) closeConnectionForm()
   if (current === 'pool' && previous === 'apple') void refresh()
 })
 
@@ -360,11 +426,21 @@ onBeforeUnmount(() => {
       </div>
       <div :key="view" class="mail-account-fields hme-content" :class="{ 'hme-content-pool': view === 'pool' || view === 'apple' }">
         <MailboxHmeInbox v-if="view === 'inbox' && inbox" :key="inbox.address" :alias="inbox" @back="backToPool" @copy="copy" />
-        <MailboxHmeAppleDirectory v-if="view === 'apple'" :open="dialogOpen"
-          :can-manage="!!status?.available && !!connectedEmail && !status?.needsAuth" :needs-auth="!!status?.needsAuth"
-          @changed="refresh()" @authorize="view = 'generate'; editing = true" />
+        <div v-if="status && (view === 'generate' || view === 'apple')" class="hme-account-toolbar">
+          <template v-if="connectionOptions.length">
+            <label for="hme-apple-account">Apple 账号</label>
+            <select id="hme-apple-account" :value="connectionId" :disabled="poolBusy || addingConnection" @change="selectConnection">
+              <option v-for="option in connectionOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </template>
+          <AButton v-if="status.available && !addingConnection && (connectionOptions.length || view === 'apple')" size="small"
+            :disabled="poolBusy" @click="startConnection(true)">新增 Apple 账号</AButton>
+        </div>
+        <MailboxHmeAppleDirectory v-if="view === 'apple' && status" :key="connectionId ?? ''" :open="dialogOpen && !paging"
+          :connection-id="connectionId" :can-manage="!poolBusy && !!status.available && !!connectedEmail && !status.needsAuth"
+          :needs-auth="status.needsAuth" @changed="refresh()" @authorize="startConnection(!connectionId)" />
         <p v-if="view !== 'apple' && !status && !error" class="hme-hint" role="status">正在读取隐藏邮件地址…</p>
-        <div v-if="job && (view === 'generate' || view === 'pool' && (pending || job.state === 'cancelled'))" class="mail-card hme-status" role="status" aria-label="批量生成进度">
+        <div v-if="job && !addingConnection && (view === 'generate' || view === 'pool' && (pending || job.state === 'cancelled'))" class="mail-card hme-status" role="status" aria-label="批量生成进度">
           <div class="hme-job-summary">
             <ATag :color="job.state === 'complete' ? 'success' : job.state === 'failed' ? 'error' : job.state === 'cancelled' ? undefined : 'processing'">{{ stateNames[job.state] }}</ATag>
             <strong>已生成 {{ job.completedCount }} / {{ job.requestedCount }}</strong>
@@ -379,7 +455,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-else-if="job.state === 'failed'" class="hme-hint">已生成的地址仍可使用。可重试剩余部分。</p>
           <AButton v-if="job.state === 'failed' && connectedEmail && status?.available && !status.needsAuth" size="small" :loading="saving"
-            @click="submit(mailboxApi.retryHidden)">重试剩余任务</AButton>
+            :disabled="paging" @click="retryGeneration">重试剩余任务</AButton>
         </div>
         <section v-if="status && view === 'pool'" class="hme-pool" aria-label="匿名地址池">
           <form class="mail-card hme-pool-claim" @submit.prevent="claimAddress">
@@ -460,30 +536,36 @@ onBeforeUnmount(() => {
         <template v-if="view === 'generate' && status?.available">
           <form v-if="showConnection" class="hme-form" @submit.prevent="connect">
             <div class="mail-account-field">
+              <label for="hme-apple-name">账号备注</label>
+              <AInput id="hme-apple-name" v-model:value="displayName" placeholder="例如个人账号（可选）" :maxlength="64" :disabled="poolBusy" />
+            </div>
+            <div class="mail-account-field">
               <label for="hme-mailbox">Apple 转发到的收件邮箱</label>
-              <ASelect id="hme-mailbox" v-model:value="mailboxId" :options="accountOptions" :disabled="saving || pending && !!connectedEmail" />
+              <ASelect id="hme-mailbox" v-model:value="mailboxId" :options="accountOptions" :disabled="poolBusy || lockBinding" />
               <p v-if="!accounts.length" class="hme-hint">先在邮箱控制台添加接收转发的邮箱。</p>
             </div>
             <div class="mail-account-field">
               <label for="hme-region">iCloud 地区</label>
-              <ASelect id="hme-region" v-model:value="region" placeholder="选择 iCloud 网页域名" :disabled="saving || pending && !!connectedEmail" :options="[
+              <ASelect id="hme-region" v-model:value="region" placeholder="选择 iCloud 网页域名" :disabled="poolBusy || lockBinding" :options="[
                 { label: '国际区 · icloud.com', value: 'global' }, { label: '中国区 · icloud.com.cn', value: 'china' },
               ]" />
             </div>
             <div class="mail-account-field">
               <label for="hme-cookie">Apple 网页会话 Cookie</label>
-              <AInputPassword id="hme-cookie" v-model:value="cookie" autocomplete="off" :maxlength="16384" :disabled="saving" />
+              <AInputPassword id="hme-cookie" v-model:value="cookie" autocomplete="off" :maxlength="16384" :disabled="poolBusy" />
               <p class="hme-hint">在 iCloud+ 登录后，打开「隐藏邮件地址」，输入该请求的 Cookie 请求头值。</p>
             </div>
             <div class="mail-account-actions">
-              <AButton v-if="editing && connectedEmail && !status.needsAuth" @click="editing = false; cookie = ''">返回</AButton>
-              <AButton html-type="submit" type="primary" class="mail-primary-button" :loading="saving" :disabled="!mailboxId || !region || !cookie.trim()">验证并连接</AButton>
+              <AButton v-if="connectionId && (addingConnection || editing && connectedEmail && !status.needsAuth)"
+                :disabled="poolBusy" @click="closeConnectionForm">返回</AButton>
+              <AButton html-type="submit" type="primary" class="mail-primary-button" :loading="saving"
+                :disabled="paging || !mailboxId || !region || !cookie.trim()">验证并连接</AButton>
             </div>
           </form>
           <template v-else-if="connectedEmail">
             <div class="hme-connection">
               <div><span class="hme-hint">转发至</span> <strong>{{ connectedEmail }}</strong></div>
-              <AButton size="small" @click="editing = true">更新授权</AButton>
+              <AButton size="small" :disabled="poolBusy" @click="startConnection(false)">更新授权</AButton>
             </div>
             <form v-if="!pending" class="hme-form" @submit.prevent="generate">
               <div class="hme-generate-fields">
@@ -498,7 +580,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="mail-account-actions">
-                <AButton html-type="submit" type="primary" class="mail-primary-button" :loading="saving" :disabled="!label.trim() || !batchQuantity">批量生成</AButton>
+                <AButton html-type="submit" type="primary" class="mail-primary-button" :loading="saving" :disabled="paging || !label.trim() || !batchQuantity">批量生成</AButton>
               </div>
             </form>
           </template>
@@ -553,6 +635,9 @@ onBeforeUnmount(() => {
 .hme-navigation button:is([aria-pressed='true'], :hover) { color: var(--mail-violet); background: var(--mail-violet-tint); font-weight: 600; }
 .hme-connection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .hme-connection strong { overflow-wrap: anywhere; }
+.hme-account-toolbar { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hme-account-toolbar label { font-weight: 600; }
+.hme-account-toolbar select { flex: 1 1 220px; min-width: 0; max-width: 100%; height: 34px; padding: 0 8px; border: 1px solid var(--mail-border); border-radius: 7px; background: var(--color-surface); color: var(--mail-ink); font: inherit; }
 .hme-generate-fields { display: grid; grid-template-columns: minmax(0, 1fr) 100px; gap: 12px; }
 .hme-hint { margin: 0; color: var(--mail-muted); font-size: 13px; }
 .hme-status { flex-shrink: 0; padding: 10px 12px; }
