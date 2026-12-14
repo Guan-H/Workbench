@@ -74,11 +74,11 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
 
     @Override
     public boolean directoryAvailable(int owner) {
-        return available() || mapper.countAddresses(owner, "all", "") > 0;
+        return available() || mapper.countAddresses(owner, "all", "", null) > 0;
     }
 
     @Override
-    public Status status(int owner, int requestedPage, String filter, String query, String connectionId) {
+    public Status status(int owner, int requestedPage, String filter, String query, String connectionId, String poolAccountId) {
         if (!POOL_FILTERS.contains(filter)) throw new ApiException(400, "HME_INVALID_POOL_FILTER", "地址筛选条件无效。");
         String search = addressSearch(query);
         var connections = mapper.connections(owner);
@@ -88,14 +88,14 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         var latest = connection == null ? null : mapper.latestForConnection(owner, connection.id());
         Job job = latest == null ? null : new Job(latest.id(), latest.label(), latest.requestedCount(), latest.completedCount(),
                 latest.state(), latest.error(), latest.nextAttemptAt().toInstant(ZoneOffset.UTC));
-        int total = mapper.countAddresses(owner, filter, search);
+        int total = mapper.countAddresses(owner, filter, search, poolAccountId);
         int page = Math.min(Math.max(requestedPage, 1), Math.max(1, (total + 14) / 15));
         String mailboxId = connection == null || mailbox.account(owner, connection.mailboxId()) == null
                 ? null : connection.mailboxId();
         return new Status(available(), mailboxId, connection == null ? null : connection.region(),
                 connection != null && connection.needsAuth(), connection == null ? null : connection.id(), connections,
-                job, mapper.addresses(owner, filter, search, (page - 1) * 15),
-                page, total, mapper.countAvailable(owner));
+                mapper.historicalAccountIds(owner), job, mapper.addresses(owner, filter, search, poolAccountId, (page - 1) * 15),
+                page, total, mapper.countAvailable(owner, poolAccountId));
     }
 
     @Override
@@ -199,12 +199,12 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
         String note = request.note() == null ? "" : request.note().strip();
         for (int attempt = 0; attempt < 10; attempt++) {
             Alias existing = mapper.claimedByRequest(owner, requestId);
-            if (existing != null) return existing;
-            String address = mapper.randomAvailable(owner);
+            if (existing != null) return checkClaimAccount(existing, request.poolAccountId());
+            String address = mapper.randomAvailable(owner, request.poolAccountId());
             if (address == null) {
                 // The same request may have taken the last address between the two reads.
                 existing = mapper.claimedByRequest(owner, requestId);
-                if (existing != null) return existing;
+                if (existing != null) return checkClaimAccount(existing, request.poolAccountId());
                 throw new ApiException(409, "HME_POOL_EMPTY", "暂无可使用地址，请先生成或确认可用的旧地址。");
             }
             try {
@@ -214,13 +214,20 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 }
             } catch (DuplicateKeyException collision) {
                 existing = mapper.claimedByRequest(owner, requestId);
-                if (existing != null) return existing;
+                if (existing != null) return checkClaimAccount(existing, request.poolAccountId());
                 throw collision;
             }
         }
         Alias existing = mapper.claimedByRequest(owner, requestId);
-        if (existing != null) return existing;
+        if (existing != null) return checkClaimAccount(existing, request.poolAccountId());
         throw new ApiException(409, "HME_POOL_BUSY", "地址正在被其他请求领取，请再试一次。");
+    }
+
+    private static Alias checkClaimAccount(Alias alias, String poolAccountId) {
+        if (poolAccountId != null && !poolAccountId.equals(alias.poolAccountId())) {
+            throw new ApiException(409, "HME_CLAIM_REQUEST_CONFLICT", "该领取请求已用于其他 Apple 账号。");
+        }
+        return alias;
     }
 
     @Override
@@ -234,14 +241,14 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public List<String> exportAvailable(int owner, List<String> selectedAddresses) {
-        return mapper.availableAddresses(owner, selectedAddresses == null ? null : normalizeAddresses(selectedAddresses));
+    public List<String> exportAvailable(int owner, List<String> selectedAddresses, String poolAccountId) {
+        return mapper.availableAddresses(owner, selectedAddresses == null ? null : normalizeAddresses(selectedAddresses), poolAccountId);
     }
 
     @Override
     public String exportAndMarkUsed(int owner, ExportAddressesRequest request) {
         var selected = request.addresses() == null ? null : normalizeAddresses(request.addresses());
-        String selectionKey = exportSelectionKey(selected);
+        String selectionKey = exportSelectionKey(selected, request.poolAccountId());
         String requestId = request.requestId().toString();
         return transactions.execute(transaction -> {
             // Keep the exact TXT alongside the state change so a lost download can safely be retried.
@@ -251,7 +258,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 throw new ApiException(409, "HME_EXPORT_REQUEST_CONFLICT", "这是另一批导出的编号，请使用原导出范围重试。");
             }
             if (receipt.contents() != null) return receipt.contents();
-            var addresses = mapper.lockAvailableAddresses(owner, selected);
+            var addresses = mapper.lockAvailableAddresses(owner, selected, request.poolAccountId());
             for (int index = 0; index < addresses.size(); index += 1000) {
                 var part = addresses.subList(index, Math.min(index + 1000, addresses.size()));
                 if (mapper.markUsed(owner, part) != part.size()) throw new IllegalStateException("Exported addresses changed while locked");
@@ -264,11 +271,17 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
 
     @Override
     public int markAvailableUsed(int owner, PoolAddressesRequest request) {
-        return mapper.markAvailableUsed(owner, normalizeAddresses(request.addresses()));
+        var selected = normalizeAddresses(request.addresses());
+        if (request.poolAccountId() == null) return mapper.markAvailableUsed(owner, selected);
+        return transactions.execute(transaction -> {
+            var eligible = mapper.lockAvailableAddresses(owner, selected, request.poolAccountId());
+            return eligible.isEmpty() ? 0 : mapper.markAvailableUsed(owner, eligible);
+        });
     }
 
-    private static String exportSelectionKey(List<String> selected) {
+    private static String exportSelectionKey(List<String> selected, String poolAccountId) {
         String text = selected == null ? "all" : "selected\n" + String.join("\n", selected);
+        if (poolAccountId != null) text = poolAccountId + "\n" + text;
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException exception) {

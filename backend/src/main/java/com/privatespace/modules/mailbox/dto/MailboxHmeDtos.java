@@ -27,13 +27,13 @@ public final class MailboxHmeDtos {
 
     public record GenerateRequest(@NotBlank @Size(max = 64) String label, @Min(1) @Max(50) int count) {}
 
-    public record ClaimRequest(@NotNull UUID requestId, @Size(max = 160) String note) {}
+    public record ClaimRequest(@NotNull UUID requestId, @Size(max = 160) String note, String poolAccountId) {}
 
     public record PoolAddressesRequest(@NotNull @Size(min = 1, max = 1000)
-                                  List<@NotBlank @Email @Size(max = 254) String> addresses) {}
+                                  List<@NotBlank @Email @Size(max = 254) String> addresses, String poolAccountId) {}
 
     public record ExportAddressesRequest(@NotNull UUID requestId, @Size(min = 1, max = 1000)
-                                         List<@NotBlank @Email @Size(max = 254) String> addresses) {}
+                                         List<@NotBlank @Email @Size(max = 254) String> addresses, String poolAccountId) {}
 
     public record AddedToPool(int added) {}
     public record MarkedUsed(int marked) {}
@@ -42,13 +42,13 @@ public final class MailboxHmeDtos {
                       String error, Instant nextAttemptAt) {}
 
     public record Alias(String address, String mailboxId, Instant createdAt, String poolState,
-                        Instant claimedAt, String claimNote, Instant consumedAt, String consumptionSource) {}
+                        Instant claimedAt, String claimNote, Instant consumedAt, String consumptionSource, String poolAccountId) {}
 
     public record Connection(String id, String mailboxId, String region, String displayName, boolean needsAuth) {}
 
     public record Status(boolean available, String mailboxId, String region, boolean needsAuth,
                          String connectionId, List<Connection> connections,
-                         Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}
+                         List<String> historicalAccountIds, Job latestJob, List<Alias> addresses, int page, int total, int availableCount) {}
 
     public record AppleAddress(String id, String address, String label, String note, String forwardTo,
                                Long createdAt, String state, boolean poolUsed) {}

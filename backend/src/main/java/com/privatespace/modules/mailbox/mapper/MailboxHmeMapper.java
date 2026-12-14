@@ -24,6 +24,22 @@ public interface MailboxHmeMapper {
                 WHERE remote.owner_id = a.owner_id AND remote.address = a.address AND remote.state != 'active')
             """;
     String APPLE_ACTIVE = "NOT " + APPLE_INACTIVE;
+    // A pre-V56 authorization may have been replaced. Group its addresses by a job UUID without exposing the DSID.
+    String ACCOUNT_ID = """
+            COALESCE(c.id, (SELECT MIN(old_job.id) FROM mailbox_hme_job old_job
+                WHERE old_job.owner_id = j.owner_id AND old_job.apple_identity = j.apple_identity))
+            """;
+    String POOL_FROM = """
+            FROM mailbox_hme_address a
+            JOIN mailbox_hme_job j ON j.owner_id = a.owner_id AND j.id = a.job_id
+            LEFT JOIN mailbox_hme_connection c ON c.owner_id = j.owner_id AND c.apple_identity = j.apple_identity
+            """;
+    String ACCOUNT_FILTER = " AND (#{poolAccountId} IS NULL OR " + ACCOUNT_ID + " = #{poolAccountId}) ";
+
+    @Select("SELECT DISTINCT " + ACCOUNT_ID + " AS account_id " + POOL_FROM
+            + " WHERE a.owner_id = #{owner} AND c.id IS NULL ORDER BY account_id")
+    List<String> historicalAccountIds(int owner);
+
     String ALIAS = """
             SELECT a.address, a.mailbox_id, a.created_at,
                 CASE WHEN a.consumed_at IS NOT NULL THEN 'consumed'
@@ -33,9 +49,8 @@ public interface MailboxHmeMapper {
                      THEN 'unavailable'
                      WHEN NOT a.pool_ready THEN 'review'
                      ELSE 'available' END AS pool_state,
-                a.claimed_at, a.claim_note, a.consumed_at, a.consumption_source
-            FROM mailbox_hme_address a
-            """;
+                a.claimed_at, a.claim_note, a.consumed_at, a.consumption_source,
+            """ + ACCOUNT_ID + " AS pool_account_id " + POOL_FROM;
     String HAS_MAILBOX = """
             EXISTS (SELECT 1 FROM mailbox_account m WHERE m.owner_id = a.owner_id AND m.id = a.mailbox_id)
             """;
@@ -59,7 +74,7 @@ public interface MailboxHmeMapper {
               <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
             </if>
             """;
-    String AVAILABLE_ADDRESSES = "SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + SELECTED_ADDRESSES
+    String AVAILABLE_ADDRESSES = "SELECT a.address " + POOL_FROM + " WHERE " + CAN_CLAIM + ACCOUNT_FILTER + SELECTED_ADDRESSES
             + " ORDER BY a.created_at DESC, a.address";
 
     @Select("SELECT id, mailbox_id, region, display_name, needs_auth FROM mailbox_hme_connection WHERE owner_id = #{owner} ORDER BY created_at, id")
@@ -179,26 +194,26 @@ public interface MailboxHmeMapper {
             """)
     void insertAddress(MailboxHmeJob job);
 
-    @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + POOL_FILTER + POOL_SEARCH + """
+    @Select("<script>" + ALIAS + " WHERE a.owner_id = #{owner} " + ACCOUNT_FILTER + POOL_FILTER + POOL_SEARCH + """
             ORDER BY <if test="filter == 'claimed' or filter == 'awaiting'">a.claimed_at DESC,</if>
                 <if test="filter == 'consumed'">a.consumed_at DESC,</if> a.created_at DESC, a.address
             LIMIT 15 OFFSET #{offset}
             </script>
             """)
-    List<Alias> addresses(int owner, String filter, String search, int offset);
+    List<Alias> addresses(int owner, String filter, String search, String poolAccountId, int offset);
 
-    @Select("<script>SELECT COUNT(*) FROM mailbox_hme_address a WHERE a.owner_id = #{owner} "
-            + POOL_FILTER + POOL_SEARCH + "</script>")
-    int countAddresses(int owner, String filter, String search);
+    @Select("<script>SELECT COUNT(*) " + POOL_FROM + " WHERE a.owner_id = #{owner} "
+            + ACCOUNT_FILTER + POOL_FILTER + POOL_SEARCH + "</script>")
+    int countAddresses(int owner, String filter, String search, String poolAccountId);
 
-    @Select("SELECT COUNT(*) FROM mailbox_hme_address a WHERE " + CAN_CLAIM)
-    int countAvailable(int owner);
+    @Select("SELECT COUNT(*) " + POOL_FROM + " WHERE " + CAN_CLAIM + ACCOUNT_FILTER)
+    int countAvailable(int owner, String poolAccountId);
 
     @Select("<script>" + AVAILABLE_ADDRESSES + "</script>")
-    List<String> availableAddresses(int owner, List<String> addresses);
+    List<String> availableAddresses(int owner, List<String> addresses, String poolAccountId);
 
     @Select("<script>" + AVAILABLE_ADDRESSES + " FOR UPDATE</script>")
-    List<String> lockAvailableAddresses(int owner, List<String> addresses);
+    List<String> lockAvailableAddresses(int owner, List<String> addresses, String poolAccountId);
 
     @Update("<script>UPDATE mailbox_hme_address a SET consumed_at = UTC_TIMESTAMP(6), consumption_source = 'manual' WHERE "
             + CAN_CLAIM + SELECTED_ADDRESSES + "</script>")
@@ -225,8 +240,8 @@ public interface MailboxHmeMapper {
 
     record ExportReceipt(String selectionKey, String contents) {}
 
-    @Select("SELECT a.address FROM mailbox_hme_address a WHERE " + CAN_CLAIM + " ORDER BY RAND() LIMIT 1")
-    String randomAvailable(int owner);
+    @Select("SELECT a.address " + POOL_FROM + " WHERE " + CAN_CLAIM + ACCOUNT_FILTER + " ORDER BY RAND() LIMIT 1")
+    String randomAvailable(int owner, String poolAccountId);
 
     @Select(ALIAS + " WHERE a.owner_id = #{owner} AND a.claim_request_id = #{requestId}")
     Alias claimedByRequest(int owner, String requestId);

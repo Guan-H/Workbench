@@ -394,11 +394,11 @@ class MailboxConsoleIT {
         String address = "directory-active@icloud.com";
         registerFixtureAlias(mailboxId, address, true);
         int available = require("GET", root, null, 200).path("availableCount").asInt();
-        assertThat(hme.availableAddresses(1, List.of(address))).containsExactly(address);
+        assertThat(hme.availableAddresses(1, List.of(address), null)).containsExactly(address);
         require("POST", directory + "/directory-active/deactivate", null, 502);
         assertThat(require("GET", directory + "?filter=unknown", null, 200).path("items").get(0).path("address").asString())
                 .isEqualTo(address);
-        assertThat(hme.availableAddresses(1, List.of(address))).isEmpty();
+        assertThat(hme.availableAddresses(1, List.of(address), null)).isEmpty();
         assertThat(hme.addressJob(1, address)).isNotNull();
         assertThat(require("GET", root, null, 200).path("availableCount").asInt()).isEqualTo(available - 1);
         require("POST", root + "/pool/mark-used", Map.of("addresses", List.of(address)), 200);
@@ -496,6 +496,8 @@ class MailboxConsoleIT {
         assertThat(backup.path("connections").toString()).doesNotContain("credential", "appleIdentity", "cookie");
         require("GET", root + "?connectionId=" + UUID.randomUUID(), null, 404);
 
+        verifyPoolAccounts(originalMailbox, root);
+
         var aliases = require("GET", root + "/apple-addresses" + secondScope, null, 200).path("items");
         assertThat(aliases.size()).isOne();
         assertThat(aliases.get(0).path("address").asString()).isEqualTo("directory-secondary@icloud.com");
@@ -512,6 +514,44 @@ class MailboxConsoleIT {
         assertThat(require("GET", root + firstScope, null, 200).path("needsAuth").asBoolean()).isFalse();
         assertThat(require("GET", root + secondScope, null, 200).path("needsAuth").asBoolean()).isTrue();
         System.out.println("PASS: independent Apple connections, directories, receiving mailboxes, generation jobs, and authorization state.");
+    }
+
+    private void verifyPoolAccounts(String mailbox, String root) {
+        String first = "account-first@icloud.com";
+        String second = "account-second@icloud.com";
+        // Identical forwarding destinations and a later binding change must not affect ownership.
+        registerFixtureAlias(mailbox, first, true, "123");
+        registerFixtureAlias(mailbox, second, true, "124");
+        var primary = require("GET", root + "?poolAccountId=" + FIRST_APPLE + "&filter=available&q=account-", null, 200);
+        assertThat(primary.path("total").asInt()).isOne();
+        assertThat(primary.path("addresses").get(0).path("poolAccountId").asString()).isEqualTo(FIRST_APPLE);
+        assertThat(primary.path("historicalAccountIds").size()).isOne();
+        String legacy = primary.path("historicalAccountIds").get(0).asString();
+        assertThat(require("GET", root + "?poolAccountId=" + legacy, null, 200).path("total").asInt()).isPositive();
+        var backup = require("GET", root + "?poolAccountId=" + SECOND_APPLE, null, 200);
+        assertThat(backup.path("availableCount").asInt()).isOne();
+        assertThat(call("GET", root + "/pool/export?poolAccountId=" + SECOND_APPLE, null).body().strip()).isEqualTo(second);
+        String export = root + "/pool/export-and-mark";
+        String id = UUID.randomUUID().toString();
+        var selected = Map.of("requestId", id, "poolAccountId", SECOND_APPLE, "addresses", List.of(first, second));
+        assertThat(call("POST", export, selected).body().strip()).isEqualTo(second);
+        assertThat(call("POST", export, selected).body().strip()).isEqualTo(second);
+        require("POST", export, Map.of("requestId", id, "poolAccountId", FIRST_APPLE, "addresses", List.of(first, second)), 409);
+        assertThat(call("GET", root + "/pool/export?poolAccountId=" + FIRST_APPLE, null).body().lines().toList())
+                .contains(first).doesNotContain(second);
+        String claim = root + "/pool/claim";
+        String request = UUID.randomUUID().toString();
+        require("POST", claim, Map.of("requestId", request, "poolAccountId", SECOND_APPLE), 409);
+        assertThat(require("POST", claim, Map.of("requestId", request, "poolAccountId", FIRST_APPLE), 200)
+                .path("poolAccountId").asString()).isEqualTo(FIRST_APPLE);
+        require("POST", claim, Map.of("requestId", request, "poolAccountId", SECOND_APPLE), 409);
+        String copied = "account-copied@icloud.com";
+        registerFixtureAlias(mailbox, copied, true, "124");
+        var wrongScope = Map.of("addresses", List.of(copied), "poolAccountId", FIRST_APPLE);
+        assertThat(require("POST", root + "/pool/available/mark-used", wrongScope, 200).path("marked").asInt()).isZero();
+        var all = Map.of("requestId", UUID.randomUUID().toString(), "poolAccountId", SECOND_APPLE);
+        assertThat(call("POST", export, all).body().strip()).isEqualTo(copied);
+        System.out.println("PASS: scoped ownership, historical aliases, copy, export, claim and retry isolation.");
     }
 
     private void verifyAliasConsumption() throws Exception {
@@ -597,22 +637,22 @@ class MailboxConsoleIT {
         try (var connection = jdbc.getDataSource().getConnection()) {
             V53__backfill_sheerid_alias_usage.backfill(connection);
         }
-        assertThat(hme.countAddresses(1, "review", "")).isPositive();
+        assertThat(hme.countAddresses(1, "review", "", null)).isPositive();
         assertThat(jdbc.queryForObject("SELECT consumption_source FROM mailbox_hme_address WHERE address = ?",
                 String.class, historyAlias)).isEqualTo("sheerid");
         assertThat(jdbc.queryForObject("SELECT consumed_at FROM mailbox_hme_address WHERE address = ?",
                 LocalDateTime.class, sentAlias)).isNull();
 
-        int availableBefore = hme.countAvailable(1);
+        int availableBefore = hme.countAvailable(1, null);
         var spoof = message(newAlias, "相似域名的邮件", "测试内容", false);
         spoof.setFrom(new InternetAddress("verify@sheerid.com.example.test", "SheerID Verification"));
         appendFolder(mailbox, "INBOX", false, spoof);
         until(() -> total(newAlias) == 1);
-        assertThat(hme.countAvailable(1)).isEqualTo(availableBefore);
+        assertThat(hme.countAvailable(1, null)).isEqualTo(availableBefore);
         var incoming = message(newAlias, "新的 SheerID 来信", "测试内容", false);
         incoming.setFrom(new InternetAddress("verify@sheerid.com"));
         appendFolder(mailbox, "INBOX", false, incoming);
-        until(() -> hme.countAvailable(1) == availableBefore - 1);
+        until(() -> hme.countAvailable(1, null) == availableBefore - 1);
         assertThat(require("GET", pool + "?filter=consumed", null, 200).path("addresses").valueStream()
                 .filter(item -> newAlias.equals(item.path("address").asString())).findFirst()).hasValueSatisfying(item -> {
                     assertThat(item.path("consumptionSource").asString()).isEqualTo("sheerid");
@@ -623,7 +663,7 @@ class MailboxConsoleIT {
         assertThat(require("POST", pool + "/pool/mark-used", selected, 200).path("marked").asInt()).isEqualTo(2);
         assertThat(require("POST", pool + "/pool/mark-used", selected, 200).path("marked").asInt()).isZero();
         assertThat(require("POST", pool + "/pool/admit", Map.of("addresses", List.of(sentAlias)), 200).path("added").asInt()).isZero();
-        assertThat(hme.countAvailable(1)).isEqualTo(availableBefore - 2);
+        assertThat(hme.countAvailable(1, null)).isEqualTo(availableBefore - 2);
         assertThat(jdbc.queryForList("SELECT consumption_source FROM mailbox_hme_address WHERE address IN (?, ?) ORDER BY address",
                 String.class, manualAlias, sentAlias)).containsExactly("manual", "manual");
         assertThat(total(historyAlias)).isOne();
@@ -636,7 +676,7 @@ class MailboxConsoleIT {
             available.add(address);
         }
         String export = pool + "/pool/export";
-        int availableCount = hme.countAvailable(1);
+        int availableCount = hme.countAvailable(1, null);
         var all = call("GET", export, null);
         assertThat(all.statusCode()).isEqualTo(200);
         assertThat(all.headers().firstValue("Cache-Control")).contains("no-store");
@@ -651,7 +691,7 @@ class MailboxConsoleIT {
         var selectedExport = call("POST", exportAndMark, exportSelection);
         assertThat(selectedExport.statusCode()).isEqualTo(200);
         assertThat(selectedExport.body().lines().toList()).containsExactlyInAnyOrder(available.get(0), available.get(15));
-        assertThat(hme.countAvailable(1)).isEqualTo(availableCount - 2);
+        assertThat(hme.countAvailable(1, null)).isEqualTo(availableCount - 2);
         assertThat(call("POST", exportAndMark, exportSelection).body()).isEqualTo(selectedExport.body());
         require("POST", exportAndMark, Map.of("requestId", requestId), 409);
         require("POST", exportAndMark, Map.of("requestId", UUID.randomUUID().toString(), "addresses", List.of()), 400);
@@ -660,13 +700,13 @@ class MailboxConsoleIT {
         var copySelection = Map.of("addresses", List.of(available.get(2), available.get(0), manualAlias));
         assertThat(require("POST", markCopied, copySelection, 200).path("marked").asInt()).isOne();
         assertThat(require("POST", markCopied, copySelection, 200).path("marked").asInt()).isZero();
-        assertThat(hme.countAvailable(1)).isEqualTo(availableCount - 3);
+        assertThat(hme.countAvailable(1, null)).isEqualTo(availableCount - 3);
 
         String remaining = call("GET", export, null).body();
         var allExport = call("POST", exportAndMark, Map.of("requestId", UUID.randomUUID().toString()));
         assertThat(allExport.statusCode()).isEqualTo(200);
         assertThat(allExport.body()).isEqualTo(remaining);
-        assertThat(hme.countAvailable(1)).isZero();
+        assertThat(hme.countAvailable(1, null)).isZero();
         System.out.println("PASS: read-only address copy, confirmed copy marking, atomic full/selected TXT export, and replay of exported receipts.");
     }
 
@@ -1056,13 +1096,17 @@ class MailboxConsoleIT {
     }
 
     private void registerFixtureAlias(String mailboxId, String alias, boolean poolReady) {
+        registerFixtureAlias(mailboxId, alias, poolReady, "91001");
+    }
+
+    private void registerFixtureAlias(String mailboxId, String alias, boolean poolReady, String identity) {
         String job = UUID.randomUUID().toString();
         jdbc.update("""
                 INSERT INTO mailbox_hme_job (id, owner_id, mailbox_id, apple_identity, region, label,
                     requested_count, completed_count, state)
-                SELECT ?, owner_id, id, '91001', 'global', 'forwarding fixture', 1, 1, 'complete'
+                SELECT ?, owner_id, id, ?, 'global', 'forwarding fixture', 1, 1, 'complete'
                 FROM mailbox_account WHERE id = ?
-                """, job, mailboxId);
+                """, job, identity, mailboxId);
         jdbc.update("""
                 INSERT INTO mailbox_hme_address (owner_id, address, mailbox_id, job_id, pool_ready)
                 SELECT owner_id, ?, id, ?, ? FROM mailbox_account WHERE id = ?

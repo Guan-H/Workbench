@@ -49,9 +49,10 @@ public class MailboxHmeController {
     @GetMapping
     public Status status(Principal principal, @RequestParam(defaultValue = "1") int page,
                          @RequestParam(defaultValue = "all") String filter, @RequestParam(defaultValue = "") String q,
+                         @RequestParam(required = false) String poolAccountId,
                          @RequestParam(required = false) String connectionId, HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
-        return hme.status(owner(principal), page, filter, q, connectionId);
+        return hme.status(owner(principal), page, filter, q, connectionId, poolAccountId);
     }
 
     @GetMapping("/apple-addresses")
@@ -101,13 +102,13 @@ public class MailboxHmeController {
     }
 
     @GetMapping("/pool/export")
-    public ResponseEntity<String> exportAll(Principal principal) {
-        return addressFile(hme.exportAvailable(owner(principal), null));
+    public ResponseEntity<String> exportAll(Principal principal, @RequestParam(required = false) String poolAccountId) {
+        return addressFile(hme.exportAvailable(owner(principal), null, poolAccountId));
     }
 
     @PostMapping("/pool/export")
     public ResponseEntity<String> exportSelected(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
-        return addressFile(hme.exportAvailable(owner(principal), request.addresses()));
+        return addressFile(hme.exportAvailable(owner(principal), request.addresses(), request.poolAccountId()));
     }
 
     @PostMapping("/pool/export-and-mark")

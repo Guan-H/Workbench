@@ -54,6 +54,22 @@ const connectionOptions = computed(() => status.value?.connections.map((connecti
   const suffix = connection.needsAuth ? ' · 需要重新授权' : ''
   return { value: connection.id, label: `${name} · ${email}${suffix}` }
 }) ?? [])
+const poolAccountId = ref<string>()
+const poolAccounts = computed(() => {
+  const connections = status.value?.connections ?? []
+  const options = connections.map(({ id, displayName }, index) => {
+    const name = displayName || `Apple 账号 ${index + 1}`
+    const duplicate = connections.some((other, i) => i !== index && (other.displayName || `Apple 账号 ${i + 1}`) === name)
+    return { id, name: duplicate ? `${name} · ${id.slice(0, 8)}` : name }
+  })
+  for (const id of status.value?.historicalAccountIds ?? []) {
+    options.push({ id, name: `历史账号 · ${id.slice(0, 8)}` })
+  }
+  return options
+})
+function poolAccountName(id?: string) {
+  return id ? poolAccounts.value.find(option => option.id === id)?.name ?? '历史账号' : '全部账号'
+}
 const mailboxIds = computed(() => new Set(props.accounts.map(account => account.id)))
 const selectingAvailable = computed(() => !selectingUsed.value && poolFilter.value === 'available')
 const selectingPool = computed(() => selectingUsed.value || selectingAvailable.value || poolFilter.value === 'review')
@@ -90,7 +106,7 @@ let interval: ReturnType<typeof setInterval> | undefined
 let request: AbortController | undefined
 
 async function refresh(requestedPage = page.value, filter = poolFilter.value, interactive = false,
-  search = poolSearch.value, selectedConnection = connectionId.value) {
+  search = poolSearch.value, selectedConnection = connectionId.value, account = poolAccountId.value ?? '') {
   request?.abort()
   const current = new AbortController()
   request = current
@@ -100,9 +116,15 @@ async function refresh(requestedPage = page.value, filter = poolFilter.value, in
     error.value = ''
   }
   try {
-    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter, search, selectedConnection)
+    const value = await mailboxApi.hiddenStatus(requestedPage, current.signal, filter, search, selectedConnection, account || undefined)
     if (!active || current.signal.aborted) return
     if (!status.value || value.connectionId !== status.value.connectionId) populateConnection(value)
+    if (poolAccountId.value !== (account || undefined)) {
+      poolAccountId.value = account || undefined
+      claimRequestId.value = undefined
+      selectedForPool.value = new Set()
+      notice.value = ''
+    }
     if (poolFilter.value !== filter || poolSearch.value !== search) {
       poolFilter.value = filter
       poolSearch.value = search
@@ -214,6 +236,13 @@ function retryGeneration() {
   if (id && !poolBusy.value) void submit(() => mailboxApi.retryHidden(id))
 }
 
+function changePoolAccount(event: Event) {
+  const control = event.target as HTMLSelectElement
+  const account = control.value
+  control.value = poolAccountId.value ?? ''
+  void refresh(1, poolFilter.value, true, poolSearch.value, connectionId.value, account)
+}
+
 function changePoolFilter(event: Event) {
   const filter = (event.target as HTMLSelectElement).value as HiddenMailPoolFilter
   void refresh(1, filter, true)
@@ -264,7 +293,7 @@ function updatePoolSelection(addresses: string[], selected: boolean) {
 function startExport(all: boolean) {
   const addresses = all ? undefined : [...selectedForPool.value]
   if (poolBusy.value || pendingExport.value || addresses?.length === 0) return
-  const attempt = { requestId: crypto.randomUUID(), addresses }
+  const attempt = { requestId: crypto.randomUUID(), addresses, poolAccountId: poolAccountId.value }
   pendingExport.value = attempt
   void exportAddresses(attempt)
 }
@@ -306,7 +335,7 @@ async function copyAvailableAddresses() {
   error.value = ''
   notice.value = ''
   try {
-    const response = await mailboxApi.copyHiddenAvailable()
+    const response = await mailboxApi.copyHiddenAvailable(poolAccountId.value)
     const addresses = (await response.text()).trim().split(/\r?\n/).filter(Boolean)
     if (!active || !dialogOpen.value) return
     if (!addresses.length) {
@@ -334,7 +363,7 @@ function claimAddress() {
   const requestId = claimRequestId.value ??= crypto.randomUUID()
   void submit(async () => {
     try {
-      const item = await mailboxApi.claimHiddenAddress(requestId, purpose.value.trim())
+      const item = await mailboxApi.claimHiddenAddress(requestId, purpose.value.trim(), poolAccountId.value)
       claimRequestId.value = undefined
       purpose.value = ''
       openInbox(item)
@@ -386,7 +415,7 @@ async function copy(value: string, label = '地址') {
   }
 }
 
-watch([page, poolFilter, poolSearch], () => {
+watch([page, poolFilter, poolSearch, poolAccountId], () => {
   if (addressList.value) addressList.value.scrollTop = 0
 })
 
@@ -466,9 +495,15 @@ onBeforeUnmount(() => {
             </div>
             <p v-if="!status.availableCount && !claimRequestId" class="hme-hint">生成地址或纳入旧地址后即可领取。</p>
           </form>
-          <AInputSearch v-model:value="poolSearchInput" class="hme-address-search" aria-label="搜索地址池邮箱"
-            placeholder="输入邮箱地址或片段" enter-button="搜索" :maxlength="254" allow-clear :loading="paging" :disabled="saving"
-            @search="searchPool" />
+          <div class="hme-pool-query hme-pool-filters">
+            <select aria-label="所属 Apple 账号" :value="poolAccountId ?? ''" :disabled="poolBusy" @change="changePoolAccount">
+              <option value="">全部 Apple 账号</option>
+              <option v-for="account in poolAccounts" :key="account.id" :value="account.id">{{ account.name }}</option>
+            </select>
+            <AInputSearch v-model:value="poolSearchInput" class="hme-address-search" aria-label="搜索地址池邮箱"
+              placeholder="输入邮箱地址或片段" enter-button="搜索" :maxlength="254" allow-clear :loading="paging" :disabled="saving"
+              @search="searchPool" />
+          </div>
           <div class="hme-list-toolbar">
             <div class="hme-pool-filters">
               <label for="hme-pool-filter">地址记录</label>
@@ -500,7 +535,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <AButton v-if="pendingExport && !saving" size="small" class="hme-export-retry" :disabled="poolBusy"
-            @click="exportAddresses(pendingExport)">重试导出</AButton>
+            @click="exportAddresses(pendingExport)">重试导出（{{ poolAccountName(pendingExport.poolAccountId) }}）</AButton>
           <ul v-if="status.total" ref="addressList" class="mail-card hme-addresses" aria-label="地址记录列表" :aria-busy="paging" tabindex="0">
             <li v-for="item in status.addresses" :key="item.address">
               <div class="hme-address-info">
@@ -512,6 +547,7 @@ onBeforeUnmount(() => {
                     <strong>{{ item.address }}</strong>
                     <ATag :color="poolStates[item.poolState].color">{{ poolStates[item.poolState].label }}</ATag>
                   </div>
+                  <small class="hme-claim-meta hme-owner">所属 Apple 账号 · {{ poolAccountName(item.poolAccountId) }}</small>
                   <small v-if="item.claimedAt" class="hme-claim-meta"><time :datetime="item.claimedAt">{{ new Date(item.claimedAt).toLocaleString('zh-CN') }}</time><template v-if="item.claimNote"> · {{ item.claimNote }}</template></small>
                   <small v-else-if="!mailboxIds.has(item.mailboxId)" class="hme-claim-meta">转发邮箱未接入</small>
                   <small v-if="item.consumedAt" class="hme-claim-meta">
@@ -590,7 +626,7 @@ onBeforeUnmount(() => {
       </div>
     </section>
   </AppDialog>
-  <MailboxHmeCopyDialog v-if="copiedAddresses" :addresses="copiedAddresses.addresses"
+  <MailboxHmeCopyDialog v-if="copiedAddresses" :addresses="copiedAddresses.addresses" :pool-account-id="poolAccountId"
     :clipboard-written="copiedAddresses.clipboardWritten" @close="copiedAddresses = undefined" @changed="refresh()" />
   <ConfirmDialog v-if="cancelConfirmation" title="取消批量生成重试" confirm-label="确认取消重试"
     :message="`取消后将结束这批剩余的 ${cancelConfirmation.requestedCount - cancelConfirmation.completedCount} 个地址生成任务，已入池的地址会保留。`"
@@ -664,6 +700,8 @@ onBeforeUnmount(() => {
 .hme-list-toolbar, .hme-view-actions, .hme-pool-filters, .hme-review-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .hme-list-toolbar { justify-content: space-between; }
 .hme-pool-filters { color: var(--mail-muted); font-size: 13px; }
+.hme-pool-filters.hme-pool-query { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); flex: none; }
+.hme-pool-query select { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .hme-pool-filters label { font-weight: 600; }
 .hme-pool-filters select { min-height: 32px; padding: 0 7px; border: 1px solid var(--mail-border); border-radius: 7px; background: #fff; color: var(--mail-ink); font: inherit; }
 .hme-review-actions > span { color: var(--mail-muted); }

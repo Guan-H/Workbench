@@ -17,7 +17,7 @@ public interface MailboxHmeService {
 
     boolean directoryAvailable(int owner);
 
-    Status status(int owner, int page, String filter, String query, String connectionId);
+    Status status(int owner, int page, String filter, String query, String connectionId, String poolAccountId);
 
     AppleAddressPage appleAddresses(int owner, int page, String filter, boolean poolUsedOnly, String query, String connectionId);
 
@@ -31,7 +31,7 @@ public interface MailboxHmeService {
 
     int markUsed(int owner, PoolAddressesRequest request);
 
-    List<String> exportAvailable(int owner, List<String> selectedAddresses);
+    List<String> exportAvailable(int owner, List<String> selectedAddresses, String poolAccountId);
 
     String exportAndMarkUsed(int owner, ExportAddressesRequest request);
 

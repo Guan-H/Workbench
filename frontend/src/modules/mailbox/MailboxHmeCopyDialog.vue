@@ -4,7 +4,7 @@ import { Alert as AAlert, Button as AButton } from 'ant-design-vue'
 import AppDialog from '../../shared/AppDialog.vue'
 import { mailboxApi, mailboxError } from './mailbox-api'
 
-const props = defineProps<{ addresses: string[]; clipboardWritten: boolean }>()
+const props = defineProps<{ addresses: string[]; clipboardWritten: boolean; poolAccountId?: string }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 const open = ref(true)
 const marking = ref(false)
@@ -37,7 +37,7 @@ async function markCopiedAddresses() {
     while (active && remaining.value) {
       const offset = props.addresses.length - remaining.value
       const chunk = props.addresses.slice(offset, offset + markBatchSize)
-      const result = await mailboxApi.markCopiedHiddenAddressesUsed(chunk)
+      const result = await mailboxApi.markCopiedHiddenAddressesUsed(chunk, props.poolAccountId)
       marked.value += result.marked
       remaining.value -= chunk.length
     }

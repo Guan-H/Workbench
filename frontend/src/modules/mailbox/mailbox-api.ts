@@ -67,6 +67,7 @@ export interface MailHistory {
 }
 
 export interface HiddenMailAddress {
+  poolAccountId: string
   address: string
   mailboxId: string
   createdAt: string
@@ -78,7 +79,7 @@ export interface HiddenMailAddress {
 }
 
 export type HiddenMailPoolFilter = 'all' | 'review' | 'available' | 'awaiting' | 'consumed'
-export type HiddenMailExportRequest = { requestId: string; addresses?: string[] }
+export type HiddenMailExportRequest = { requestId: string; addresses?: string[]; poolAccountId?: string }
 
 export type AppleAddressState = 'active' | 'inactive' | 'deleted' | 'unknown'
 export type AppleAddressFilter = 'all' | AppleAddressState
@@ -108,6 +109,7 @@ export interface HiddenMailStatus {
   region: 'global' | 'china' | null
   needsAuth: boolean
   connectionId: string | null
+  historicalAccountIds: string[]
   connections: { id: string; mailboxId: string; region: 'global' | 'china'; displayName: string; needsAuth: boolean }[]
   latestJob: {
     id: string
@@ -151,19 +153,21 @@ function query(accountId: string, recipient: string) {
 }
 
 export const mailboxApi = {
-  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all', q = '', connectionId?: string) =>
+  hiddenStatus: (page: number, signal: AbortSignal, filter: HiddenMailPoolFilter = 'all', q = '', connectionId?: string, poolAccountId?: string) =>
     api<HiddenMailStatus>(`/mailbox/hide-my-email?${new URLSearchParams({ page: String(page), filter, q,
+      ...(poolAccountId ? { poolAccountId } : {}),
       ...(connectionId ? { connectionId } : {}),
     })}`, { signal }),
-  claimHiddenAddress: (requestId: string, note: string) =>
-    api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note }) }),
+  claimHiddenAddress: (requestId: string, note: string, poolAccountId?: string) =>
+    api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note, poolAccountId }) }),
   admitHiddenAddresses: (addresses: string[]) =>
     api<{ added: number }>('/mailbox/hide-my-email/pool/admit', { method: 'POST', body: JSON.stringify({ addresses }) }),
   markHiddenAddressesUsed: (addresses: string[]) =>
     api<{ marked: number }>('/mailbox/hide-my-email/pool/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
-  copyHiddenAvailable: () => apiResponse('/mailbox/hide-my-email/pool/export'),
-  markCopiedHiddenAddressesUsed: (addresses: string[]) =>
-    api<{ marked: number }>('/mailbox/hide-my-email/pool/available/mark-used', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  copyHiddenAvailable: (poolAccountId?: string) => apiResponse('/mailbox/hide-my-email/pool/export'
+    + (poolAccountId ? '?poolAccountId=' + encodeURIComponent(poolAccountId) : '')),
+  markCopiedHiddenAddressesUsed: (addresses: string[], poolAccountId?: string) =>
+    api<{ marked: number }>('/mailbox/hide-my-email/pool/available/mark-used', { method: 'POST', body: JSON.stringify({ addresses, poolAccountId }) }),
   exportHiddenAvailable: (request: HiddenMailExportRequest) =>
     apiResponse('/mailbox/hide-my-email/pool/export-and-mark', { method: 'POST', body: JSON.stringify(request) }),
   connectHidden: (body: { mailboxId: string; region: 'global' | 'china'; cookie: string; displayName: string; connectionId?: string }) =>
