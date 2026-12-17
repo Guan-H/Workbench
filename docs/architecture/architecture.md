@@ -1901,6 +1901,8 @@ V52 为 `mailbox_hme_address` 增加 `consumption_source`，响应通过 `consum
 
 地址池单独使用可选的 `poolAccountId`，与生成和管理的 `connectionId` 独立。状态和 GET /pool/export 通过查询参数传递，POST /pool/claim、/pool/export、/pool/export-and-mark 和 /pool/available/mark-used 通过请求体传递，省略覆盖当前用户全部账号。地址和领取结果返回 `poolAccountId`。按用户与生成任务关联 Apple 身份，匹配连接 UUID。已无连接的旧身份按该用户该身份最小任务 UUID 分组，状态返回 `historicalAccountIds`，重新连接后自动使用连接 UUID。导出回执摘要包含账号范围，保留旧版无筛选重试语义。
 
+V57 在 `mailbox_hme_address` 增加可空的 `removed_at`。POST `/api/v1/mailbox/hide-my-email/pool/remove` 接收 `addresses`（1 至 1000 个）和可选的 `poolAccountId`，只在当前用户和指定账号范围内标记移除，返回本次移除数量 `removed`。移除后排除列表、可用统计、领取、纳入、标记和新导出。保留邮件匹配、历史使用信息、去重与既有请求回执。POST `/api/v1/mailbox/hide-my-email/apple-addresses/{id}/delete` 接受可选查询参数 `removeFromPool`，默认 false。Apple 成功后于同一本地事务记录删除状态并按用户、Apple 身份、地址编号和地址匹配移除。外部删除无法通过本地事务回滚。
+
 V56 把 `mailbox_hme_connection` 改为按工作台账号与 Apple 账号身份保存授权，并为现有连接补齐公开的 UUID。`GET /api/v1/mailbox/hide-my-email` 返回 `connections` 及当前 `connectionId`，列表不包含 Apple 账号内部编号或凭据。状态、生成、重试及 Apple 地址列表和操作接口接受 `connectionId`，省略时使用最早保存的连接。`PUT /connection` 可指定连接 UUID 更新所选账号，返回 `X-HME-Connection-Id`，并核对 Apple 验证结果与所选账号一致。每个账号独立限制进行中的批次，后台根据任务保存的 Apple 身份查找授权，会话失效仅更新对应连接。
 
 V48 添加单封补收类型和本地清空时间。`DELETE /api/v1/mailbox/accounts/{id}/messages` 在同一事务内提高账号修订号、结束该账号当前的补收并删除已保存邮件，收件地址索引随邮件级联删除。普通监听保留 UID 游标并略过早于清空时间的邮件。`POST /api/v1/mailbox/accounts/{id}/backfill/latest` 复用一次性后台补收，跨文件夹比较 IMAP 到达时间，读取并写入选中的一封正文，常规游标保持原值。

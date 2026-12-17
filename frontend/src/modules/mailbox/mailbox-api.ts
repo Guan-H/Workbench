@@ -160,6 +160,10 @@ export const mailboxApi = {
     })}`, { signal }),
   claimHiddenAddress: (requestId: string, note: string, poolAccountId?: string) =>
     api<HiddenMailAddress>('/mailbox/hide-my-email/pool/claim', { method: 'POST', body: JSON.stringify({ requestId, note, poolAccountId }) }),
+  removeHiddenAddresses: (addresses: string[], poolAccountId?: string) =>
+    api<{ removed: number }>('/mailbox/hide-my-email/pool/remove', {
+      method: 'POST', body: JSON.stringify({ addresses, poolAccountId }),
+    }),
   admitHiddenAddresses: (addresses: string[]) =>
     api<{ added: number }>('/mailbox/hide-my-email/pool/admit', { method: 'POST', body: JSON.stringify({ addresses }) }),
   markHiddenAddressesUsed: (addresses: string[]) =>
@@ -181,8 +185,11 @@ export const mailboxApi = {
       ...(connectionId ? { connectionId } : {}),
     })}`, { signal }),
   syncAppleAddresses: (connectionId?: string) => apiResponse(connectionPath(`${appleAddressesPath}/sync`, connectionId), { method: 'POST' }),
-  changeAppleAddress: (id: string, action: AppleAddressAction, connectionId?: string) =>
-    apiResponse(connectionPath(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, connectionId), { method: 'POST' }),
+  changeAppleAddress: (id: string, action: AppleAddressAction, connectionId?: string, removeFromPool = false) => {
+    const path = connectionPath(`${appleAddressesPath}/${encodeURIComponent(id)}/${action}`, connectionId)
+    const cleanup = action === 'delete' && removeFromPool ? (connectionId ? '&' : '?') + 'removeFromPool=true' : ''
+    return apiResponse(path + cleanup, { method: 'POST' })
+  },
   status: (accountId: string, recipient: string, signal: AbortSignal) =>
     api<MailboxStatus>(`/mailbox?${query(accountId, recipient)}`, { signal }),
   history: (accountId: string, recipient: string, folder: string, page: number, signal: AbortSignal, pageSize?: number) => {

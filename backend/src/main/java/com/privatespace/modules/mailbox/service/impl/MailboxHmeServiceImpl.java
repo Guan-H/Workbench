@@ -144,7 +144,7 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
     }
 
     @Override
-    public void changeAppleAddress(int owner, String id, boolean delete, String connectionId) {
+    public void changeAppleAddress(int owner, String id, boolean delete, String connectionId, boolean removeFromPool) {
         if (!id.matches("[A-Za-z0-9_-]{1,128}")) throw new ApiException(400, "HME_APPLE_ADDRESS_INVALID", "Apple 地址编号无效。");
         manageAppleAddresses(owner, () -> {
             var connection = transactions.execute(transaction -> requireConnection(owner, connectionId));
@@ -163,7 +163,12 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
                 }
                 throw directoryFailure(connection, failure);
             }
-            apple.changeState(owner, identity, id, "unknown", delete ? "deleted" : "inactive");
+            transactions.executeWithoutResult(transaction -> {
+                if (apple.changeState(owner, identity, id, "unknown", delete ? "deleted" : "inactive") != 1) {
+                    throw new ApiException(409, "HME_APPLE_ADDRESS_CHANGED", "请同步 Apple 地址后核对操作结果。");
+                }
+                if (delete && removeFromPool) mapper.removeDeletedAppleAddress(owner, identity, id);
+            });
         });
     }
 
@@ -228,6 +233,11 @@ final class MailboxHmeServiceImpl implements MailboxHmeService {
             throw new ApiException(409, "HME_CLAIM_REQUEST_CONFLICT", "该领取请求已用于其他 Apple 账号。");
         }
         return alias;
+    }
+
+    @Override
+    public int removeFromPool(int owner, PoolAddressesRequest request) {
+        return mapper.removeFromPool(owner, normalizeAddresses(request.addresses()), request.poolAccountId());
     }
 
     @Override

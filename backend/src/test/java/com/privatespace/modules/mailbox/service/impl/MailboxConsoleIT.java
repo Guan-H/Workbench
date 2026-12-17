@@ -496,12 +496,11 @@ class MailboxConsoleIT {
         assertThat(backup.path("connections").toString()).doesNotContain("credential", "appleIdentity", "cookie");
         require("GET", root + "?connectionId=" + UUID.randomUUID(), null, 404);
 
-        verifyPoolAccounts(originalMailbox, root);
-
         var aliases = require("GET", root + "/apple-addresses" + secondScope, null, 200).path("items");
         assertThat(aliases.size()).isOne();
         assertThat(aliases.get(0).path("address").asString()).isEqualTo("directory-secondary@icloud.com");
         require("POST", root + "/apple-addresses/directory-inactive/delete" + secondScope, null, 409);
+        verifyPoolAccounts(originalMailbox, root);
         require("POST", root + "/jobs" + firstScope, Map.of("label", "主账号批次", "count", 2), 202);
         require("POST", root + "/jobs" + secondScope, Map.of("label", "备用账号批次", "count", 3), 202);
         require("POST", root + "/jobs" + secondScope, Map.of("label", "重复的备用批次", "count", 2), 409);
@@ -551,6 +550,30 @@ class MailboxConsoleIT {
         assertThat(require("POST", root + "/pool/available/mark-used", wrongScope, 200).path("marked").asInt()).isZero();
         var all = Map.of("requestId", UUID.randomUUID().toString(), "poolAccountId", SECOND_APPLE);
         assertThat(call("POST", export, all).body().strip()).isEqualTo(copied);
+        String local = "remove-local@icloud.com";
+        registerFixtureAlias(mailbox, local, true, "124");
+        String remove = root + "/pool/remove";
+        assertThat(require("POST", remove, Map.of("addresses", List.of(local), "poolAccountId", FIRST_APPLE), 200)
+                .path("removed").asInt()).isZero();
+        var removal = Map.of("addresses", List.of(local, copied, first), "poolAccountId", SECOND_APPLE);
+        assertThat(require("POST", remove, removal, 200).path("removed").asInt()).isEqualTo(2);
+        assertThat(require("POST", remove, removal, 200).path("removed").asInt()).isZero();
+        assertThat(require("GET", root + "?q=remove-local", null, 200).path("total").asInt()).isZero();
+        assertThat(require("GET", root + "?q=account-first", null, 200).path("total").asInt()).isOne();
+        assertThat(hme.availableAddresses(1, List.of(local), null)).isEmpty();
+        assertThat(hme.addressJob(1, local)).isNotNull();
+        require("POST", root + "/apple-addresses/directory-inactive/delete?connectionId=" + FIRST_APPLE
+                + "&removeFromPool=true", null, 502);
+        assertThat(require("GET", root + "?q=directory-inactive%40", null, 200).path("total").asInt()).isOne();
+        String deleted = "remote-deleted@icloud.com";
+        registerFixtureAlias(mailbox, deleted, true, "124");
+        appleDirectory.save(1, "124", new AppleAddress("removed", deleted, "", "", FIRST, 1L, "inactive", false));
+        assertThat(hme.removeDeletedAppleAddress(1, "124", "removed")).isZero();
+        appleDirectory.changeState(1, "124", "removed", "inactive", "deleted");
+        assertThat(hme.removeDeletedAppleAddress(1, "123", "removed")).isZero();
+        assertThat(hme.removeDeletedAppleAddress(1, "124", "removed")).isOne();
+        assertThat(require("GET", root + "?q=remote-deleted", null, 200).path("total").asInt()).isZero();
+        System.out.println("PASS: local removal, account isolation, upstream failure and deleted-snapshot cleanup.");
         System.out.println("PASS: scoped ownership, historical aliases, copy, export, claim and retry isolation.");
     }
 

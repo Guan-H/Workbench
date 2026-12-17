@@ -40,8 +40,9 @@ const purpose = ref('')
 const claimRequestId = ref<string>()
 const inbox = ref<HiddenMailAddress>()
 const selectedForPool = ref(new Set<string>())
+const removing = ref(false)
 const selectingUsed = ref(false)
-const poolConfirmation = ref<{ action: 'admit' | 'mark-used'; addresses: string[] }>()
+const poolConfirmation = ref<{ action: 'admit' | 'mark-used' | 'remove'; addresses: string[] }>()
 const cancelConfirmation = ref<NonNullable<HiddenMailStatus['latestJob']>>()
 const pendingExport = defineModel<HiddenMailExportRequest>('pendingExport')
 const copiedAddresses = ref<{ addresses: string[]; clipboardWritten: boolean }>()
@@ -71,8 +72,8 @@ function poolAccountName(id?: string) {
   return id ? poolAccounts.value.find(option => option.id === id)?.name ?? '历史账号' : '全部账号'
 }
 const mailboxIds = computed(() => new Set(props.accounts.map(account => account.id)))
-const selectingAvailable = computed(() => !selectingUsed.value && poolFilter.value === 'available')
-const selectingPool = computed(() => selectingUsed.value || selectingAvailable.value || poolFilter.value === 'review')
+const selectingAvailable = computed(() => !removing.value && !selectingUsed.value && poolFilter.value === 'available')
+const selectingPool = computed(() => removing.value || selectingUsed.value || selectingAvailable.value || poolFilter.value === 'review')
 const selectableOnPage = computed(() => status.value?.addresses.filter(canSelect).map(item => item.address) ?? [])
 const poolPageSelected = computed(() => selectableOnPage.value.length > 0
   && selectableOnPage.value.every(address => selectedForPool.value.has(address)))
@@ -267,9 +268,15 @@ function confirmCancelRetry(accepted: boolean) {
 }
 
 function canSelect(item: HiddenMailAddress) {
+  if (removing.value) return true
   if (selectingUsed.value) return item.poolState !== 'consumed'
   if (selectingAvailable.value) return item.poolState === 'available' && mailboxIds.value.has(item.mailboxId)
   return poolFilter.value === 'review' && item.poolState === 'review' && mailboxIds.value.has(item.mailboxId)
+}
+
+function toggleRemoval() {
+  removing.value = !removing.value
+  selectedForPool.value = new Set()
 }
 
 function toggleUsedSelection() {
@@ -379,7 +386,11 @@ function confirmPoolAction(accepted: boolean) {
   poolConfirmation.value = undefined
   if (!accepted || !confirmation?.addresses.length || saving.value) return
   void submit(async () => {
-    if (confirmation.action === 'mark-used') {
+    if (confirmation.action === 'remove') {
+      const result = await mailboxApi.removeHiddenAddresses(confirmation.addresses, poolAccountId.value)
+      removing.value = false
+      notice.value = `已从地址池移除 ${result.removed} 个地址`
+    } else if (confirmation.action === 'mark-used') {
       const result = await mailboxApi.markHiddenAddressesUsed(confirmation.addresses)
       selectingUsed.value = false
       notice.value = result.marked ? `已标记 ${result.marked} 个地址为已使用` : '所选地址已处理。'
@@ -515,23 +526,27 @@ onBeforeUnmount(() => {
                 <option value="consumed">已使用</option>
               </select>
             </div>
-            <div v-if="poolFilter !== 'consumed'" class="hme-review-actions">
+            <div class="hme-review-actions">
               <span v-if="selectingPool" role="status">已选 {{ selectedForPool.size }} 个</span>
               <AButton v-if="selectingPool" size="small" :disabled="poolBusy || !selectableOnPage.length"
                 @click="updatePoolSelection(selectableOnPage, !poolPageSelected)">{{ poolPageSelected ? '取消本页全选' : '全选本页' }}</AButton>
-              <AButton v-if="selectingUsed" size="small" type="primary" :disabled="poolBusy || !selectedForPool.size"
+              <AButton v-if="removing" size="small" danger :disabled="poolBusy || !selectedForPool.size"
+                @click="poolConfirmation = { action: 'remove', addresses: [...selectedForPool] }">移除所选</AButton>
+              <AButton v-else-if="selectingUsed" size="small" type="primary" :disabled="poolBusy || !selectedForPool.size"
                 @click="poolConfirmation = { action: 'mark-used', addresses: [...selectedForPool] }">标记为已使用</AButton>
               <AButton v-else-if="poolFilter === 'review'" size="small" :disabled="poolBusy || !selectedForPool.size"
                 @click="poolConfirmation = { action: 'admit', addresses: [...selectedForPool] }">纳入地址池</AButton>
               <AButton v-if="selectingAvailable" size="small" :disabled="poolBusy || !!pendingExport || !selectedForPool.size"
                 @click="startExport(false)">导出所选</AButton>
-              <AButton v-if="!selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
+              <AButton v-if="!removing && !selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
                 :disabled="poolBusy || !!pendingExport || !status.availableCount" @click="startExport(true)">导出全部可使用</AButton>
-              <AButton v-if="!selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
+              <AButton v-if="!removing && !selectingUsed && (poolFilter === 'all' || selectingAvailable)" size="small"
                 :disabled="poolBusy || !status.availableCount" @click="copyAvailableAddresses">复制所有可用邮箱</AButton>
-              <AButton size="small" :disabled="poolBusy || (!selectingUsed && !status.total)" @click="toggleUsedSelection">
+              <AButton v-if="!removing && poolFilter !== 'consumed'" size="small" :disabled="poolBusy || (!selectingUsed && !status.total)" @click="toggleUsedSelection">
                 {{ selectingUsed ? '结束多选' : '批量标记已使用' }}
               </AButton>
+              <AButton v-if="!selectingUsed" size="small" :danger="!removing" :disabled="poolBusy || (!removing && !status.total)"
+                @click="toggleRemoval">{{ removing ? '取消移除' : '移除本地记录' }}</AButton>
             </div>
           </div>
           <AButton v-if="pendingExport && !saving" size="small" class="hme-export-retry" :disabled="poolBusy"
@@ -634,6 +649,13 @@ onBeforeUnmount(() => {
   <ConfirmDialog v-else-if="poolConfirmation?.action === 'admit'" title="纳入地址池" confirm-label="确认纳入"
     :message="`请确认这 ${poolConfirmation.addresses.length} 个旧地址从未使用过。纳入后，随机领取可以分配这些地址。`"
     @answer="confirmPoolAction" />
+  <ConfirmDialog v-else-if="poolConfirmation?.action === 'remove'" title="移除本地记录" confirm-label="确认移除"
+    :message="`将从工作台地址池移除以下 ${poolConfirmation.addresses.length} 个地址。Apple 地址、历史邮件和使用记录保留。移除后无法从地址池恢复。`"
+    @answer="confirmPoolAction">
+    <ul class="hme-remove-list" tabindex="0">
+      <li v-for="address in poolConfirmation.addresses" :key="address">{{ address }}</li>
+    </ul>
+  </ConfirmDialog>
   <ConfirmDialog v-else-if="poolConfirmation" title="标记为已使用" confirm-label="确认标记"
     :message="`将 ${poolConfirmation.addresses.length} 个地址标记为已使用。它们会退出随机领取范围，仍可继续收信。`"
     @answer="confirmPoolAction" />
@@ -702,6 +724,7 @@ onBeforeUnmount(() => {
 .hme-pool-filters { color: var(--mail-muted); font-size: 13px; }
 .hme-pool-filters.hme-pool-query { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); flex: none; }
 .hme-pool-query select { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.hme-remove-list { max-height: 25vh; overflow: auto; margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
 .hme-pool-filters label { font-weight: 600; }
 .hme-pool-filters select { min-height: 32px; padding: 0 7px; border: 1px solid var(--mail-border); border-radius: 7px; background: #fff; color: var(--mail-ink); font: inherit; }
 .hme-review-actions > span { color: var(--mail-muted); }

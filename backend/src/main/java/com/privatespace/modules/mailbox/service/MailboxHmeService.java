@@ -23,7 +23,9 @@ public interface MailboxHmeService {
 
     void syncAppleAddresses(int owner, String connectionId);
 
-    void changeAppleAddress(int owner, String id, boolean delete, String connectionId);
+    void changeAppleAddress(int owner, String id, boolean delete, String connectionId, boolean removeFromPool);
+
+    int removeFromPool(int owner, PoolAddressesRequest request);
 
     Alias claim(int owner, ClaimRequest request);
 

@@ -10,6 +10,7 @@ import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.ExportAddressesReques
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.GenerateRequest;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.MarkedUsed;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.PoolAddressesRequest;
+import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.RemovedFromPool;
 import com.privatespace.modules.mailbox.dto.MailboxHmeDtos.Status;
 import com.privatespace.modules.mailbox.service.MailboxHmeService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -75,14 +76,20 @@ public class MailboxHmeController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deactivateAppleAddress(Principal principal, @PathVariable String id,
                                        @RequestParam(required = false) String connectionId) {
-        hme.changeAppleAddress(owner(principal), id, false, connectionId);
+        hme.changeAppleAddress(owner(principal), id, false, connectionId, false);
     }
 
     @PostMapping("/apple-addresses/{id}/delete")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteAppleAddress(Principal principal, @PathVariable String id,
-                                   @RequestParam(required = false) String connectionId) {
-        hme.changeAppleAddress(owner(principal), id, true, connectionId);
+                                   @RequestParam(required = false) String connectionId,
+                                   @RequestParam(defaultValue = "false") boolean removeFromPool) {
+        hme.changeAppleAddress(owner(principal), id, true, connectionId, removeFromPool);
+    }
+
+    @PostMapping("/pool/remove")
+    public RemovedFromPool removeFromPool(Principal principal, @Valid @RequestBody PoolAddressesRequest request) {
+        return new RemovedFromPool(hme.removeFromPool(owner(principal), request));
     }
 
     @PostMapping("/pool/claim")

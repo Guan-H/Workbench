@@ -35,6 +35,7 @@ public final class MailboxHmeDtos {
     public record ExportAddressesRequest(@NotNull UUID requestId, @Size(min = 1, max = 1000)
                                          List<@NotBlank @Email @Size(max = 254) String> addresses, String poolAccountId) {}
 
+    public record RemovedFromPool(int removed) {}
     public record AddedToPool(int added) {}
     public record MarkedUsed(int marked) {}
 

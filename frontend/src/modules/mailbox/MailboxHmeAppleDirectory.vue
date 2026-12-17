@@ -13,7 +13,7 @@ import {
 const props = defineProps<{ open: boolean; canManage: boolean; needsAuth: boolean; connectionId?: string }>()
 const emit = defineEmits<{ changed: []; authorize: [] }>()
 
-type BatchSelection = { action: AppleAddressAction; addresses: AppleAddress[] }
+type BatchSelection = { action: AppleAddressAction; addresses: AppleAddress[]; removeFromPool: boolean }
 type BatchResult = { address: string; state: 'success' | 'failed' | 'skipped'; text: string }
 type DirectoryFilter = { state: AppleAddressFilter; poolUsedOnly: boolean; search: string }
 
@@ -127,7 +127,7 @@ function selectAddress(item: AppleAddress, checked: boolean) {
 function prepare(action: AppleAddressAction) {
   const addresses = action === 'deactivate' ? chosenActive.value : chosenInactive.value
   if (busy.value || !props.canManage || !addresses.length) return
-  confirmation.value = { action, addresses }
+  confirmation.value = { action, addresses, removeFromPool: false }
 }
 
 function shouldPause(cause: unknown) {
@@ -153,7 +153,7 @@ async function confirm(accepted: boolean) {
         continue
       }
       try {
-        await mailboxApi.changeAppleAddress(item.id, selection.action, props.connectionId)
+        await mailboxApi.changeAppleAddress(item.id, selection.action, props.connectionId, selection.removeFromPool)
         results.value.push({ address: item.address, state: 'success', text: selection.action === 'deactivate' ? '已停用' : '已删除' })
       } catch (cause) {
         results.value.push({ address: item.address, state: 'failed', text: mailboxError(cause) })
@@ -272,6 +272,10 @@ onBeforeUnmount(() => {
       ? `将永久删除以下 ${confirmation.addresses.length} 个已停用地址，删除后无法恢复。工作台的历史邮件和使用记录会保留。`
       : `将停用以下 ${confirmation.addresses.length} 个 Apple 地址。停用后新邮件会退回发件人。`"
     @answer="confirm">
+    <label v-if="confirmation.action === 'delete'" class="apple-cleanup">
+      <input v-model="confirmation.removeFromPool" type="checkbox" />
+      同时移除工作台地址池记录
+    </label>
     <ul class="apple-directory-confirm-list" aria-label="此次操作的地址" tabindex="0">
       <li v-for="item in confirmation.addresses" :key="item.id">{{ item.address }}</li>
     </ul>
@@ -312,6 +316,7 @@ onBeforeUnmount(() => {
 .apple-directory-results ul, .apple-directory-confirm-list { max-block-size: min(140px, 25dvh); overflow-y: auto; overscroll-behavior: contain; }
 .apple-directory-results li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 6px 0; overflow-wrap: anywhere; }
 .apple-directory-results li + li, .apple-directory-confirm-list li + li { border-block-start: 1px solid var(--mail-border, var(--color-border)); }
+.apple-cleanup { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .apple-directory-confirm-list li { padding: 5px 0; overflow-wrap: anywhere; }
 .apple-directory-failure { color: var(--color-danger); }
 

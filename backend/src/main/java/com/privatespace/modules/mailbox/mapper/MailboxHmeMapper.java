@@ -29,11 +29,12 @@ public interface MailboxHmeMapper {
             COALESCE(c.id, (SELECT MIN(old_job.id) FROM mailbox_hme_job old_job
                 WHERE old_job.owner_id = j.owner_id AND old_job.apple_identity = j.apple_identity))
             """;
-    String POOL_FROM = """
-            FROM mailbox_hme_address a
+    String POOL_TABLES = """
+            mailbox_hme_address a
             JOIN mailbox_hme_job j ON j.owner_id = a.owner_id AND j.id = a.job_id
             LEFT JOIN mailbox_hme_connection c ON c.owner_id = j.owner_id AND c.apple_identity = j.apple_identity
             """;
+    String POOL_FROM = " FROM " + POOL_TABLES;
     String ACCOUNT_FILTER = " AND (#{poolAccountId} IS NULL OR " + ACCOUNT_ID + " = #{poolAccountId}) ";
 
     @Select("SELECT DISTINCT " + ACCOUNT_ID + " AS account_id " + POOL_FROM
@@ -54,9 +55,10 @@ public interface MailboxHmeMapper {
     String HAS_MAILBOX = """
             EXISTS (SELECT 1 FROM mailbox_account m WHERE m.owner_id = a.owner_id AND m.id = a.mailbox_id)
             """;
-    String AVAILABLE = "a.pool_ready = TRUE AND a.claimed_at IS NULL AND a.consumed_at IS NULL AND " + HAS_MAILBOX
+    String AVAILABLE = "a.removed_at IS NULL AND a.pool_ready = TRUE AND a.claimed_at IS NULL AND a.consumed_at IS NULL AND " + HAS_MAILBOX
             + " AND " + APPLE_ACTIVE;
     String POOL_FILTER = """
+            AND a.removed_at IS NULL
             <if test="filter == 'review'">AND a.pool_ready = FALSE AND a.consumed_at IS NULL AND
             """ + APPLE_ACTIVE + """
             </if>
@@ -76,6 +78,23 @@ public interface MailboxHmeMapper {
             """;
     String AVAILABLE_ADDRESSES = "SELECT a.address " + POOL_FROM + " WHERE " + CAN_CLAIM + ACCOUNT_FILTER + SELECTED_ADDRESSES
             + " ORDER BY a.created_at DESC, a.address";
+
+    @Update("<script>UPDATE " + POOL_TABLES + " SET a.removed_at = UTC_TIMESTAMP(6)"
+            + " WHERE a.owner_id = #{owner} AND a.removed_at IS NULL " + ACCOUNT_FILTER
+            + " AND a.address IN <foreach collection='addresses' item='address' open='(' separator=',' close=')'>"
+            + "#{address}</foreach></script>")
+    int removeFromPool(int owner, List<String> addresses, String poolAccountId);
+
+    @Update("""
+            UPDATE mailbox_hme_address a
+            JOIN mailbox_hme_job j ON j.owner_id = a.owner_id AND j.id = a.job_id
+            JOIN mailbox_hme_apple_address remote ON remote.owner_id = j.owner_id
+                AND remote.apple_identity = j.apple_identity AND remote.address = a.address
+            SET a.removed_at = UTC_TIMESTAMP(6)
+            WHERE a.owner_id = #{owner} AND remote.apple_identity = #{identity} AND remote.anonymous_id = #{id}
+                AND remote.state = 'deleted' AND a.removed_at IS NULL
+            """)
+    int removeDeletedAppleAddress(int owner, String identity, String id);
 
     @Select("SELECT id, mailbox_id, region, display_name, needs_auth FROM mailbox_hme_connection WHERE owner_id = #{owner} ORDER BY created_at, id")
     List<Connection> connections(int owner);
@@ -269,7 +288,7 @@ public interface MailboxHmeMapper {
             <script>
             UPDATE mailbox_hme_address
             SET consumed_at = UTC_TIMESTAMP(6), consumption_source = 'manual'
-            WHERE owner_id = #{owner} AND consumed_at IS NULL AND address IN
+            WHERE owner_id = #{owner} AND removed_at IS NULL AND consumed_at IS NULL AND address IN
               <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
             </script>
             """)
@@ -278,7 +297,7 @@ public interface MailboxHmeMapper {
     @Update("""
             <script>
             UPDATE mailbox_hme_address a SET pool_ready = TRUE
-            WHERE a.owner_id = #{owner} AND a.pool_ready = FALSE AND a.claimed_at IS NULL AND a.consumed_at IS NULL
+            WHERE a.owner_id = #{owner} AND a.removed_at IS NULL AND a.pool_ready = FALSE AND a.claimed_at IS NULL AND a.consumed_at IS NULL
               AND a.address IN
               <foreach collection="addresses" item="address" open="(" separator="," close=")">#{address}</foreach>
               AND
